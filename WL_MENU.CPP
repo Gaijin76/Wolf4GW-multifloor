@@ -56,6 +56,7 @@ CP_iteminfo
         SndItems={SM_X,SM_Y1,12,0,52},
         LSItems={LSM_X,LSM_Y,10,0,24},
         CtlItems={CTL_X,CTL_Y,6,-1,56},
+        GfxItems={CTL_X,CTL_Y-14,9,0,56},
         CusItems={8,CST_Y+13*2,9,-1,0},
         NewEitems={NE_X,NE_Y,11,0,88},
         NewItems={NM_X,NM_Y,4,2,24};
@@ -81,7 +82,7 @@ CP_itemtype MainMenu[]=
         {1,STR_CL,CP_Control},
         {1,STR_LG,CP_LoadGame},
         {0,STR_SG,CP_SaveGame},
-        {1,STR_CV,CP_ChangeView},
+        {1,"Graphics",CP_Graphics},
 
 #ifndef GOODTIMES
 #ifndef SPEAR
@@ -297,8 +298,8 @@ char SaveGameNames[10][32],SaveName[13]="SAVEGAM?.";
 //
 ////////////////////////////////////////////////////////////////////
 
-#pragma warning 737 9
-static byte
+// #pragma warning 737 9
+static char
                                         *ScanNames[] =          // Scan code names with single chars
                                         {
         "?","?","1","2","3","4","5","6","7","8","9","0","-","+","?","?",
@@ -317,7 +318,7 @@ static byte ExtScanCodes[] =    // Scan codes with >1 char names
         0x37,0x38,0x47,0x49,0x4f,0x51,0x52,0x53,0x45,0x48,
         0x50,0x4b,0x4d,0x00
                                         };
-static byte *ExtScanNames[] =   // Names corresponding to ExtScanCodes
+static char *ExtScanNames[] =   // Names corresponding to ExtScanCodes
                                         {
         "Esc","BkSp","Tab","Ctrl","LShft","Space","CapsLk","F1","F2","F3","F4",
         "F5","F6","F7","F8","F9","F10","F11","F12","ScrlLk","Enter","RShft",
@@ -2060,6 +2061,129 @@ void DrawCtlScreen(void)
 
  DrawMenuGun(&CtlItems);
  VW_UpdateScreen();
+}
+
+CP_itemtype GfxMenu[] =
+{
+        {1, "Change View",  0},
+        {1, "Edge Control", 0},
+        {1, "Arc",          0},
+        {1, "Fog",          0},
+        {1, "Room Light",   0},
+        {1, "Floors",       0},
+        {1, "2nd Floor",    0},
+        {1, "Volta",        0},
+        {1, "Slate",        0}
+};
+
+void DrawGfxMenu(void)
+{
+        int x, y;
+        int gy = CTL_Y - 14;
+
+        ClearMScreen();
+        DrawStripes(10);
+        VWB_DrawPic(112, 184, C_MOUSELBACKPIC);
+        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 9 * 13 + 12, BKGDCOLOR);
+
+        WindowX = 0;
+        WindowW = 320;
+        SETFONTCOLOR(TEXTCOLOR, BKGDCOLOR);
+
+        DrawMenu(&GfxItems, &GfxMenu[0]);
+
+        x = CTL_X + GfxItems.indent - 24;
+        y = gy + 3 + 13;
+        VWB_DrawPic(x, y, opt_edge_control ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 26;
+        VWB_DrawPic(x, y, opt_arc ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 39;
+        VWB_DrawPic(x, y, opt_planes ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 52;
+        VWB_DrawPic(x, y, opt_room_light ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 65;
+        VWB_DrawPic(x, y, opt_floors ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 78;
+        VWB_DrawPic(x, y, opt_high_ceil ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 91;
+        VWB_DrawPic(x, y, (opt_vault == 1) ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 104;
+        VWB_DrawPic(x, y, (opt_vault == 2) ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        DrawMenuGun(&GfxItems);
+        VW_UpdateScreen();
+}
+
+int CP_Graphics(int)
+{
+        int which;
+
+        DrawGfxMenu();
+        MenuFadeIn();
+        WaitKeyUp();
+
+        do
+        {
+                which = HandleMenu(&GfxItems, &GfxMenu[0], NULL);
+                switch (which)
+                {
+                        case 0:
+                                CP_ChangeView(0);
+                                DrawGfxMenu();
+                                MenuFadeIn();
+                                break;
+                        case 1:
+                                opt_edge_control = (boolean)!opt_edge_control;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 2:
+                                opt_arc = (boolean)!opt_arc;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 3:
+                                opt_planes = (boolean)!opt_planes;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 4:
+                                opt_room_light = (boolean)!opt_room_light;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 5:
+                                opt_floors = (boolean)!opt_floors;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 6:
+                                opt_high_ceil = (boolean)!opt_high_ceil;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 7:
+                                opt_vault = (opt_vault == 1) ? 0 : 1;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 8:
+                                opt_vault = (opt_vault == 2) ? 0 : 2;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                }
+        } while (which >= 0);
+
+        MenuFadeOut();
+        return 0;
 }
 
 
@@ -3846,11 +3970,11 @@ IN_GetScanName(ScanCode scan)
         byte            **p;
         ScanCode        *s;
 
-        for (s = ExtScanCodes,p = ExtScanNames;*s;p++,s++)
+        for (s = ExtScanCodes,p = (byte **)ExtScanNames;*s;p++,s++)
                 if (*s == scan)
                         return(*p);
 
-        return(ScanNames[scan]);
+        return((byte *)ScanNames[scan]);
 }
 
 

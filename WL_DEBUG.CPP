@@ -2,7 +2,7 @@
 
 #include "WL_DEF.H"
 #pragma hdrstop
-#include <BIOS.H>
+#include <bios.h>
 
 /*
 =============================================================================

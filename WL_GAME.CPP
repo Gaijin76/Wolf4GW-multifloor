@@ -5,7 +5,7 @@
 #pragma hdrstop
 
 #ifdef MYPROFILE
-#include <TIME.H>
+#include <time.h>
 #endif
 
 
@@ -47,6 +47,398 @@ void SetupGameLevel (void);
 void DrawPlayScreen (void);
 void LoadLatchMem (void);
 void GameLoop (void);
+
+tileheight_t tileheight[MAPSIZE][MAPSIZE];
+byte tilefillet[MAPSIZE][MAPSIZE];
+boolean area_has_lamp[NUMAREAS];
+int area_floor_tex[NUMAREAS];
+
+static boolean IsWallSolidForHeight (int x, int y)
+{
+        byte t;
+        if (x < 0 || x >= mapwidth || y < 0 || y >= mapheight)
+                return true;
+        t = tilemap[x][y];
+        return (t != 0 && !(t & 0x80));
+}
+
+static boolean IsStraightCorridorOrDoor (int x, int y)
+{
+        boolean w_s, e_s, n_s, s_s;
+        if (x < 0 || x >= mapwidth || y < 0 || y >= mapheight)
+                return false;
+        if (tilemap[x][y] & 0x80)
+                return true;
+        if (tilemap[x][y] != 0)
+                return false;
+        w_s = IsWallSolidForHeight(x - 1, y);
+        e_s = IsWallSolidForHeight(x + 1, y);
+        n_s = IsWallSolidForHeight(x, y - 1);
+        s_s = IsWallSolidForHeight(x, y + 1);
+        return (w_s && e_s) || (n_s && s_s);
+}
+
+void InitTileHeights (void)
+{
+        int x, y;
+        int niche_idx = 0;
+        boolean is_corridor;
+        statobj_t *stat;
+        struct {
+                word area;
+                byte back_tex;
+                byte smin;
+                byte smax;
+                byte special;
+        } niche_groups[128];
+        int num_niche_groups = 0;
+
+        for (x = 0; x < NUMAREAS; x++)
+                area_has_lamp[x] = false;
+
+        for (stat = &statobjlist[0]; stat < laststatobj; stat++)
+        {
+                if (stat->shapenum == SPR_STAT_3 ||
+                    stat->shapenum == SPR_STAT_4 ||
+                    stat->shapenum == SPR_STAT_14
+#ifdef SPEAR
+                    || stat->shapenum == SPR_STAT_40
+#endif
+                   )
+                {
+                        word atile = MAPSPOT(stat->tilex, stat->tiley, 0);
+                        if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
+                                area_has_lamp[atile - AREATILE] = true;
+                }
+        }
+
+        for (x = 0; x < mapwidth; x++)
+        {
+                for (y = 0; y < mapheight; y++)
+                {
+                        tileheight[x][y].floorz = 0;
+                        tileheight[x][y].flags = 0;
+                        tileheight[x][y].archtex = 0;
+                        tileheight[x][y].special = CELL_NORMAL;
+                        tilefillet[x][y] = 0;
+
+                        if (tilemap[x][y] & 0x80)
+                        {
+                                // Doorway: 1 tile tall with semicircular arch cutout above
+                                tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
+                                tileheight[x][y].flags = TH_ARCH_CUTOUT;
+                                tileheight[x][y].special = CELL_ARCHWAY;
+                        }
+                        else if (tilemap[x][y] == 0)
+                        {
+                                boolean w_sol = IsWallSolidForHeight(x - 1, y);
+                                boolean e_sol = IsWallSolidForHeight(x + 1, y);
+                                boolean n_sol = IsWallSolidForHeight(x, y - 1);
+                                boolean s_sol = IsWallSolidForHeight(x, y + 1);
+                                int n_solid = (w_sol ? 1 : 0) + (e_sol ? 1 : 0) + (n_sol ? 1 : 0) + (s_sol ? 1 : 0);
+
+                                // 1-tile-wide corridor (straight or L-corner) -> 1 tile tall;
+                                // wider rooms -> 2 tiles tall.
+                                is_corridor = false;
+                                if ((w_sol && e_sol) || (n_sol && s_sol))
+                                {
+                                        is_corridor = true;
+                                }
+                                else if ((w_sol && n_sol && IsWallSolidForHeight(x + 1, y + 1) &&
+                                          (IsStraightCorridorOrDoor(x + 1, y) || IsStraightCorridorOrDoor(x, y + 1))) ||
+                                         (e_sol && n_sol && IsWallSolidForHeight(x - 1, y + 1) &&
+                                          (IsStraightCorridorOrDoor(x - 1, y) || IsStraightCorridorOrDoor(x, y + 1))) ||
+                                         (w_sol && s_sol && IsWallSolidForHeight(x + 1, y - 1) &&
+                                          (IsStraightCorridorOrDoor(x + 1, y) || IsStraightCorridorOrDoor(x, y - 1))) ||
+                                         (e_sol && s_sol && IsWallSolidForHeight(x - 1, y - 1) &&
+                                          (IsStraightCorridorOrDoor(x - 1, y) || IsStraightCorridorOrDoor(x, y - 1))))
+                                {
+                                        is_corridor = true;
+                                }
+
+                                tileheight[x][y].ceilz = is_corridor ? TILE_UNIT_HEIGHT : (TILE_UNIT_HEIGHT * 2);
+                                if (is_corridor)
+                                {
+                                        tileheight[x][y].flags = TH_ARCH_CUTOUT;
+                                        if (n_solid == 3)
+                                        {
+                                                word area = MAPSPOT(x, y, 0);
+                                                byte back_tex = 0, s1 = 0, s2 = 0, smin, smax;
+                                                byte ntype = 0;
+                                                int g;
+
+                                                if (!s_sol)
+                                                {
+                                                        if (y > 0) back_tex = tilemap[x][y - 1] & 63;
+                                                        if (x > 0) s1 = tilemap[x - 1][y] & 63;
+                                                        if (x < mapwidth - 1) s2 = tilemap[x + 1][y] & 63;
+                                                }
+                                                else if (!n_sol)
+                                                {
+                                                        if (y < mapheight - 1) back_tex = tilemap[x][y + 1] & 63;
+                                                        if (x > 0) s1 = tilemap[x - 1][y] & 63;
+                                                        if (x < mapwidth - 1) s2 = tilemap[x + 1][y] & 63;
+                                                }
+                                                else if (!e_sol)
+                                                {
+                                                        if (x > 0) back_tex = tilemap[x - 1][y] & 63;
+                                                        if (y > 0) s1 = tilemap[x][y - 1] & 63;
+                                                        if (y < mapheight - 1) s2 = tilemap[x][y + 1] & 63;
+                                                }
+                                                else
+                                                {
+                                                        if (x < mapwidth - 1) back_tex = tilemap[x + 1][y] & 63;
+                                                        if (y > 0) s1 = tilemap[x][y - 1] & 63;
+                                                        if (y < mapheight - 1) s2 = tilemap[x][y + 1] & 63;
+                                                }
+
+                                                smin = (s1 < s2) ? s1 : s2;
+                                                smax = (s1 < s2) ? s2 : s1;
+
+                                                for (g = 0; g < num_niche_groups; g++)
+                                                {
+                                                        if (niche_groups[g].area == area &&
+                                                            niche_groups[g].back_tex == back_tex &&
+                                                            niche_groups[g].smin == smin &&
+                                                            niche_groups[g].smax == smax)
+                                                        {
+                                                                ntype = niche_groups[g].special;
+                                                                break;
+                                                        }
+                                                }
+
+                                                if (!ntype)
+                                                {
+                                                        ntype = ((niche_idx & 1) == 0) ? CELL_FILL180 : CELL_NICCHIA;
+                                                        niche_idx++;
+                                                        if (num_niche_groups < 128)
+                                                        {
+                                                                niche_groups[num_niche_groups].area = area;
+                                                                niche_groups[num_niche_groups].back_tex = back_tex;
+                                                                niche_groups[num_niche_groups].smin = smin;
+                                                                niche_groups[num_niche_groups].smax = smax;
+                                                                niche_groups[num_niche_groups].special = ntype;
+                                                                num_niche_groups++;
+                                                        }
+                                                }
+
+                                                tileheight[x][y].special = ntype;
+                                                if (ntype == CELL_FILL180)
+                                                {
+                                                        if (!s_sol)      tilefillet[x][y] = FILLET_NW | FILLET_NE;
+                                                        else if (!n_sol) tilefillet[x][y] = FILLET_SW | FILLET_SE;
+                                                        else if (!e_sol) tilefillet[x][y] = FILLET_NW | FILLET_SW;
+                                                        else             tilefillet[x][y] = FILLET_NE | FILLET_SE;
+                                                }
+                                        }
+                                        else
+                                        {
+                                                tileheight[x][y].special = CELL_ARCHWAY;
+                                        }
+                                }
+                        }
+                        else
+                        {
+                                // Solid wall tile
+                                tileheight[x][y].ceilz = TILE_UNIT_HEIGHT * 2;
+                        }
+
+                        if (tilemap[x][y] == 0 && tileheight[x][y].ceilz > TILE_UNIT_HEIGHT)
+                        {
+                                byte full_f = 0;
+                                byte fill_f = 0;
+                                byte qcol_f = 0;
+                                boolean w_sol = IsWallSolidForHeight(x - 1, y);
+                                boolean e_sol = IsWallSolidForHeight(x + 1, y);
+                                boolean n_sol = IsWallSolidForHeight(x, y - 1);
+                                boolean s_sol = IsWallSolidForHeight(x, y + 1);
+                                boolean e1, e2, w1, w2, n1, n2, s1, s2;
+
+                                // NW concave corner: W and N solid
+                                if (w_sol && n_sol)
+                                {
+                                        e1 = !e_sol && IsWallSolidForHeight(x + 1, y - 1);
+                                        e2 = e1 && !IsWallSolidForHeight(x + 2, y) && IsWallSolidForHeight(x + 2, y - 1);
+                                        s1 = !s_sol && IsWallSolidForHeight(x - 1, y + 1);
+                                        s2 = s1 && !IsWallSolidForHeight(x, y + 2) && IsWallSolidForHeight(x - 1, y + 2);
+                                        if (e2 && s2)
+                                                full_f |= FILLET_NW;
+                                        else if (e1 || s1)
+                                                fill_f |= FILLET_NW;
+                                        else if (!e_sol && !s_sol)
+                                                qcol_f |= FILLET_NW;
+                                }
+                                // NE concave corner: E and N solid
+                                if (e_sol && n_sol)
+                                {
+                                        w1 = !w_sol && IsWallSolidForHeight(x - 1, y - 1);
+                                        w2 = w1 && !IsWallSolidForHeight(x - 2, y) && IsWallSolidForHeight(x - 2, y - 1);
+                                        s1 = !s_sol && IsWallSolidForHeight(x + 1, y + 1);
+                                        s2 = s1 && !IsWallSolidForHeight(x, y + 2) && IsWallSolidForHeight(x + 1, y + 2);
+                                        if (w2 && s2)
+                                                full_f |= FILLET_NE;
+                                        else if (w1 || s1)
+                                                fill_f |= FILLET_NE;
+                                        else if (!w_sol && !s_sol)
+                                                qcol_f |= FILLET_NE;
+                                }
+                                // SW concave corner: W and S solid
+                                if (w_sol && s_sol)
+                                {
+                                        e1 = !e_sol && IsWallSolidForHeight(x + 1, y + 1);
+                                        e2 = e1 && !IsWallSolidForHeight(x + 2, y) && IsWallSolidForHeight(x + 2, y + 1);
+                                        n1 = !n_sol && IsWallSolidForHeight(x - 1, y - 1);
+                                        n2 = n1 && !IsWallSolidForHeight(x, y - 2) && IsWallSolidForHeight(x - 1, y - 2);
+                                        if (e2 && n2)
+                                                full_f |= FILLET_SW;
+                                        else if (e1 || n1)
+                                                fill_f |= FILLET_SW;
+                                        else if (!e_sol && !n_sol)
+                                                qcol_f |= FILLET_SW;
+                                }
+                                // SE concave corner: E and S solid
+                                if (e_sol && s_sol)
+                                {
+                                        w1 = !w_sol && IsWallSolidForHeight(x - 1, y + 1);
+                                        w2 = w1 && !IsWallSolidForHeight(x - 2, y) && IsWallSolidForHeight(x - 2, y + 1);
+                                        n1 = !n_sol && IsWallSolidForHeight(x + 1, y - 1);
+                                        n2 = n1 && !IsWallSolidForHeight(x, y - 2) && IsWallSolidForHeight(x + 1, y - 2);
+                                        if (w2 && n2)
+                                                full_f |= FILLET_SE;
+                                        else if (w1 || n1)
+                                                fill_f |= FILLET_SE;
+                                        else if (!w_sol && !n_sol)
+                                                qcol_f |= FILLET_SE;
+                                }
+
+                                if (full_f != 0)
+                                {
+                                        tilefillet[x][y] = full_f;
+                                        tileheight[x][y].special = CELL_FULL90;
+                                }
+                                else if (fill_f != 0)
+                                {
+                                        tilefillet[x][y] = fill_f;
+                                        tileheight[x][y].special = CELL_FILL90;
+                                }
+                                else if (qcol_f != 0)
+                                {
+                                        tilefillet[x][y] = qcol_f;
+                                        tileheight[x][y].special = CELL_QUARTERCOL;
+                                }
+                        }
+                }
+        }
+
+        // Second pass: detect convex staircase wall corners (CELL_BEVEL90)
+        for (x = 1; x < mapwidth - 1; x++)
+        {
+                for (y = 1; y < mapheight - 1; y++)
+                {
+                        byte bf = 0;
+                        boolean w_sol, e_sol, n_sol, s_sol;
+
+                        if (!IsWallSolidForHeight(x, y))
+                                continue;
+
+                        w_sol = IsWallSolidForHeight(x - 1, y);
+                        e_sol = IsWallSolidForHeight(x + 1, y);
+                        n_sol = IsWallSolidForHeight(x, y - 1);
+                        s_sol = IsWallSolidForHeight(x, y + 1);
+
+                        // NE convex corner
+                        if (!n_sol && !e_sol && w_sol && s_sol &&
+                            tileheight[x][y - 1].ceilz > TILE_UNIT_HEIGHT &&
+                            tileheight[x + 1][y].ceilz > TILE_UNIT_HEIGHT &&
+                            !IsWallSolidForHeight(x + 1, y - 1) &&
+                            (IsWallSolidForHeight(x - 1, y - 1) || IsWallSolidForHeight(x + 1, y + 1)))
+                                bf |= FILLET_NE;
+
+                        // NW convex corner
+                        if (!n_sol && !w_sol && e_sol && s_sol &&
+                            tileheight[x][y - 1].ceilz > TILE_UNIT_HEIGHT &&
+                            tileheight[x - 1][y].ceilz > TILE_UNIT_HEIGHT &&
+                            !IsWallSolidForHeight(x - 1, y - 1) &&
+                            (IsWallSolidForHeight(x + 1, y - 1) || IsWallSolidForHeight(x - 1, y + 1)))
+                                bf |= FILLET_NW;
+
+                        // SE convex corner
+                        if (!s_sol && !e_sol && w_sol && n_sol &&
+                            tileheight[x][y + 1].ceilz > TILE_UNIT_HEIGHT &&
+                            tileheight[x + 1][y].ceilz > TILE_UNIT_HEIGHT &&
+                            !IsWallSolidForHeight(x + 1, y + 1) &&
+                            (IsWallSolidForHeight(x - 1, y + 1) || IsWallSolidForHeight(x + 1, y - 1)))
+                                bf |= FILLET_SE;
+
+                        // SW convex corner
+                        if (!s_sol && !w_sol && e_sol && n_sol &&
+                            tileheight[x][y + 1].ceilz > TILE_UNIT_HEIGHT &&
+                            tileheight[x - 1][y].ceilz > TILE_UNIT_HEIGHT &&
+                            !IsWallSolidForHeight(x - 1, y + 1) &&
+                            (IsWallSolidForHeight(x + 1, y + 1) || IsWallSolidForHeight(x - 1, y - 1)))
+                                bf |= FILLET_SW;
+
+                        if (bf != 0)
+                        {
+                                tilefillet[x][y] = bf;
+                                tileheight[x][y].special = CELL_BEVEL90;
+                        }
+                }
+        }
+
+        // Third pass: find dominant wall texture per area for floor texturing
+        {
+                static short wall_counts[NUMAREAS][64];
+                int a, w;
+                memset(wall_counts, 0, sizeof(wall_counts));
+
+                for (x = 0; x < mapwidth; x++)
+                {
+                        for (y = 0; y < mapheight; y++)
+                        {
+                                word atile;
+                                int area;
+                                int dx[4] = {-1, 1, 0, 0};
+                                int dy[4] = {0, 0, -1, 1};
+                                int d;
+
+                                if (tilemap[x][y] != 0)
+                                        continue;
+                                atile = MAPSPOT(x, y, 0);
+                                if (atile < AREATILE || atile >= AREATILE + NUMAREAS)
+                                        continue;
+                                area = atile - AREATILE;
+
+                                for (d = 0; d < 4; d++)
+                                {
+                                        int nx = x + dx[d];
+                                        int ny = y + dy[d];
+                                        if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight)
+                                        {
+                                                byte wt = tilemap[nx][ny];
+                                                if (wt != 0 && !(wt & 0x80) && (wt & 63) > 0)
+                                                        wall_counts[area][wt & 63]++;
+                                        }
+                                }
+                        }
+                }
+
+                for (a = 0; a < NUMAREAS; a++)
+                {
+                        int best_w = 1;
+                        short best_c = 0;
+                        for (w = 1; w < 64; w++)
+                        {
+                                if (wall_counts[a][w] > best_c)
+                                {
+                                        best_c = wall_counts[a][w];
+                                        best_w = w;
+                                }
+                        }
+                        area_floor_tex[a] = horizwall[best_w];
+                }
+        }
+}
 
 /*
 =============================================================================
@@ -739,6 +1131,11 @@ void SetupGameLevel (void)
                                 *(map-1) = tile;
                         }
                 }
+
+//
+// compute per-tile floor/ceiling heights after ambush markers are cleared
+//
+        InitTileHeights ();
 
 
 //

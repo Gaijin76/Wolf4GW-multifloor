@@ -62,22 +62,6 @@ static boolean IsWallSolidForHeight (int x, int y)
         return (t != 0 && !(t & 0x80));
 }
 
-static boolean IsStraightCorridorOrDoor (int x, int y)
-{
-        boolean w_s, e_s, n_s, s_s;
-        if (x < 0 || x >= mapwidth || y < 0 || y >= mapheight)
-                return false;
-        if (tilemap[x][y] & 0x80)
-                return true;
-        if (tilemap[x][y] != 0)
-                return false;
-        w_s = IsWallSolidForHeight(x - 1, y);
-        e_s = IsWallSolidForHeight(x + 1, y);
-        n_s = IsWallSolidForHeight(x, y - 1);
-        s_s = IsWallSolidForHeight(x, y + 1);
-        return (w_s && e_s) || (n_s && s_s);
-}
-
 void InitTileHeights (void)
 {
         int x, y;
@@ -137,24 +121,9 @@ void InitTileHeights (void)
                                 boolean s_sol = IsWallSolidForHeight(x, y + 1);
                                 int n_solid = (w_sol ? 1 : 0) + (e_sol ? 1 : 0) + (n_sol ? 1 : 0) + (s_sol ? 1 : 0);
 
-                                // 1-tile-wide corridor (straight or L-corner) -> 1 tile tall;
-                                // wider rooms -> 2 tiles tall.
-                                is_corridor = false;
-                                if ((w_sol && e_sol) || (n_sol && s_sol))
-                                {
-                                        is_corridor = true;
-                                }
-                                else if ((w_sol && n_sol && IsWallSolidForHeight(x + 1, y + 1) &&
-                                          (IsStraightCorridorOrDoor(x + 1, y) || IsStraightCorridorOrDoor(x, y + 1))) ||
-                                         (e_sol && n_sol && IsWallSolidForHeight(x - 1, y + 1) &&
-                                          (IsStraightCorridorOrDoor(x - 1, y) || IsStraightCorridorOrDoor(x, y + 1))) ||
-                                         (w_sol && s_sol && IsWallSolidForHeight(x + 1, y - 1) &&
-                                          (IsStraightCorridorOrDoor(x + 1, y) || IsStraightCorridorOrDoor(x, y - 1))) ||
-                                         (e_sol && s_sol && IsWallSolidForHeight(x - 1, y - 1) &&
-                                          (IsStraightCorridorOrDoor(x - 1, y) || IsStraightCorridorOrDoor(x, y - 1))))
-                                {
-                                        is_corridor = true;
-                                }
+                                // 1-tile-wide straight corridor -> 1 tile tall;
+                                // turns, intersections, and wider rooms -> 2 tiles tall.
+                                is_corridor = ((w_sol && e_sol) || (n_sol && s_sol));
 
                                 tileheight[x][y].ceilz = is_corridor ? TILE_UNIT_HEIGHT : (TILE_UNIT_HEIGHT * 2);
                                 if (is_corridor)
@@ -382,6 +351,36 @@ void InitTileHeights (void)
                         {
                                 tilefillet[x][y] = bf;
                                 tileheight[x][y].special = CELL_BEVEL90;
+                        }
+                        else if (!w_sol && !e_sol && !n_sol && !s_sol &&
+                                 tilemap[x - 1][y] == 0 && tilemap[x + 1][y] == 0 &&
+                                 tilemap[x][y - 1] == 0 && tilemap[x][y + 1] == 0 &&
+                                 tilemap[x][y] != ELEVATORTILE &&
+                                 MAPSPOT(x, y, 1) != PUSHABLETILE)
+                        {
+                                tileheight[x][y].special = CELL_PILLAR;
+                        }
+                }
+        }
+
+        // Openings adjacent to a cylindrical pillar: flat 1.5-cell architrave (no arch cutout)
+        for (x = 0; x < mapwidth; x++)
+        {
+                for (y = 0; y < mapheight; y++)
+                {
+                        if (tilemap[x][y] == 0 && tileheight[x][y].ceilz == TILE_UNIT_HEIGHT)
+                        {
+                                boolean adj_pillar =
+                                        (x > 0 && tileheight[x - 1][y].special == CELL_PILLAR) ||
+                                        (x < mapwidth - 1 && tileheight[x + 1][y].special == CELL_PILLAR) ||
+                                        (y > 0 && tileheight[x][y - 1].special == CELL_PILLAR) ||
+                                        (y < mapheight - 1 && tileheight[x][y + 1].special == CELL_PILLAR);
+                                if (adj_pillar)
+                                {
+                                        tileheight[x][y].ceilz = TILE_UNIT_HEIGHT + (TILE_UNIT_HEIGHT / 2);
+                                        tileheight[x][y].flags &= ~TH_ARCH_CUTOUT;
+                                        tileheight[x][y].special = CELL_NORMAL;
+                                }
                         }
                 }
         }

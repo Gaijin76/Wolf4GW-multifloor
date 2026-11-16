@@ -556,7 +556,11 @@ static void DrawVaultSpan(int y_target, int wpic, int v0, int v1, int z0, int z1
    {
       int z_interp = z0 + ((z1 - z0) * idx) / span;
       int v_interp = v0 + ((v1 - v0) * idx) / span;
-      byte pcol = (Pages + (wpic << 12) + ((v_interp & 63) << 6))[WallTexRow(z_interp, cur_ceilz)];
+      int vrow = WallTexRow(z_interp, cur_ceilz);
+      byte pcol;
+      if(vrow < 3) vrow = 3;
+      else if(vrow > 60) vrow = 60;
+      pcol = (Pages + (wpic << 12) + ((v_interp & 63) << 6))[vrow];
       if(slut)
          pcol = slut[pcol];
       else if(vault_dark)
@@ -699,6 +703,42 @@ static boolean IsWallBetweenQuarterCols(int tx, int ty, int dir)
    return (found[0] && found[1]);
 }
 
+static int VaultFilletDist(int tx, int ty, int ux_raw, int uy_raw)
+{
+   byte sp, f;
+   int cx, cy, R, dx, dy, dist;
+   if(!opt_edge_control)
+      return 64;
+   sp = tileheight[tx][ty].special;
+   f = tilefillet[tx][ty];
+   if(!f)
+      return 64;
+   if(sp == CELL_FILL90)
+   {
+      if((f & FILLET_NW) && ux_raw < 32 && uy_raw < 32)      { cx = 32; cy = 32; }
+      else if((f & FILLET_NE) && ux_raw >= 32 && uy_raw < 32) { cx = 32; cy = 32; }
+      else if((f & FILLET_SW) && ux_raw < 32 && uy_raw >= 32) { cx = 32; cy = 32; }
+      else if((f & FILLET_SE) && ux_raw >= 32 && uy_raw >= 32){ cx = 32; cy = 32; }
+      else return 64;
+      R = 32;
+   }
+   else if(sp == CELL_FULL90)
+   {
+      if(f & FILLET_NW)      { cx = 64; cy = 64; }
+      else if(f & FILLET_NE) { cx = 0;  cy = 64; }
+      else if(f & FILLET_SW) { cx = 64; cy = 0;  }
+      else if(f & FILLET_SE) { cx = 0;  cy = 0;  }
+      else return 64;
+      R = 64;
+   }
+   else
+      return 64;
+   dx = cx - ux_raw;
+   dy = cy - uy_raw;
+   dist = R - (int)sqrt((double)(dx * dx + dy * dy));
+   return (dist < 0) ? 0 : dist;
+}
+
 static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
 {
    boolean w_sol, e_sol, n_sol, s_sol;
@@ -773,6 +813,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       if(ne_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux0_raw, uy0_raw, 1, &dv); if(dd < d0) { d0 = dd; wpic0 = wpic_ne; vt0 = dv; } }
       if(sw_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux0_raw, uy0_raw, 2, &dv); if(dd < d0) { d0 = dd; wpic0 = wpic_sw; vt0 = dv; } }
       if(se_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux0_raw, uy0_raw, 3, &dv); if(dd < d0) { d0 = dd; wpic0 = wpic_se; vt0 = dv; } }
+      { int df = VaultFilletDist(tx, ty, ux0_raw, uy0_raw); if(df < d0) d0 = df; }
       prev_d = d0;
       prev_v_tex = vt0;
       prev_z_v = (d0 < 32) ? (cur_ceilz - 32 + VaultHeightOffset(d0)) : cur_ceilz;
@@ -827,6 +868,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       if(ne_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 1, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_ne; v_tex = dv; } }
       if(sw_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 2, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_sw; v_tex = dv; } }
       if(se_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 3, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_se; v_tex = dv; } }
+      { int df = VaultFilletDist(tx, ty, ux_raw, uy_raw); if(df < d_min) d_min = df; }
 
       z_v = (d_min < 32) ? (cur_ceilz - 32 + VaultHeightOffset(d_min)) : cur_ceilz;
       y_v = viewheight / 2 - (int)(((long)(z_v - cur_viewz) * (long)wh) / 256L);
@@ -1329,6 +1371,66 @@ static void ApplyBevel90(int wx, int wy, byte corner)
    }
 }
 
+static boolean PillarRayTest(int wx, int wy, long hitx, long hity, long *outx, long *outy)
+{
+   double cx = (double)(((long)wx << TILESHIFT) + 0x8000L);
+   double cy = (double)(((long)wy << TILESHIFT) + 0x8000L);
+   double R = 32768.0;
+   double vx = (double)(hitx - viewx);
+   double vy = (double)(hity - viewy);
+   double px = (double)viewx - cx;
+   double py = (double)viewy - cy;
+   double a = vx * vx + vy * vy;
+   double b = px * vx + py * vy;
+   double c = px * px + py * py - R * R;
+   double disc, u;
+
+   if(c <= 0.0)
+   {
+      *outx = hitx;
+      *outy = hity;
+      return true;
+   }
+   if(a <= 0.0)
+      return false;
+   disc = b * b - a * c;
+   if(disc < 0.0)
+      return false;
+   u = (-b - sqrt(disc)) / a;
+   if(u < 0.0)
+      return false;
+   *outx = viewx + (long)(u * vx);
+   *outy = viewy + (long)(u * vy);
+   return true;
+}
+
+static void ApplyPillarTex(int wx, int wy, long ox, long oy, int *wallpic, int *other_pic, int *tex_col)
+{
+   double dx = (double)(ox - (((long)wx << TILESHIFT) + 0x8000L));
+   double dy = (double)(oy - (((long)wy << TILESHIFT) + 0x8000L));
+   double adx = fabs(dx);
+   double ady = fabs(dy);
+   double ang = atan2(dy, dx) + 3.1415926535897932;
+   double ratio;
+   int t = ((int)((ang / 6.2831853071795865) * 256.0) + 32) & 63;
+   byte wt = tilemap[wx][wy] & 63;
+   if(adx >= ady)
+   {
+      *wallpic = vertwall[wt];
+      *other_pic = horizwall[wt];
+      ratio = (adx > 0.0) ? (ady / adx) : 0.0;
+   }
+   else
+   {
+      *wallpic = horizwall[wt];
+      *other_pic = vertwall[wt];
+      ratio = (ady > 0.0) ? (adx / ady) : 0.0;
+   }
+   col_blend_level = (int)(ratio * 4.0 + 0.5);
+   if(col_blend_level > 4) col_blend_level = 4;
+   *tex_col = t << 6;
+}
+
 static boolean IsSolidWallTile(int x, int y)
 {
    byte t;
@@ -1379,10 +1481,13 @@ static int CalcFilletBlendLevel(int tx, int ty, long frac, byte c1, byte c2)
       return 0;
    if(sp == CELL_FULL90)
    {
+      int lvl;
       if(f & c1)      d = frac;
       else if(f & c2) d = 0x10000L - frac;
       else            return 0;
-      return (int)(((0x10000L - d) * 4L + 0x8000L) >> 16);
+      if(d < 0x4af0L) d = 0x4af0L;
+      lvl = (int)(((0x10000L - d) * 4L + 0x5a88L) / 0xb510L);
+      return (lvl > 4) ? 4 : lvl;
    }
    // CELL_FILL90 / CELL_FILL180: radius 0.5 cell
    if((f & c1) && frac < 0x8000L)
@@ -1391,7 +1496,12 @@ static int CalcFilletBlendLevel(int tx, int ty, long frac, byte c1, byte c2)
       d = 0x10000L - frac;
    else
       return 0;
-   return (int)(((0x8000L - d) * 4L + 0x4000L) >> 15);
+   {
+      int lvl;
+      if(d < 0x257eL) d = 0x257eL;
+      lvl = (int)(((0x8000L - d) * 4L + 0x2d41L) / 0x5a82L);
+      return (lvl > 4) ? 4 : lvl;
+   }
 }
 
 static void ApplyBisectorWallTex(int tx, int ty, long adj_x, long adj_y, boolean was_vert, int *wallpic, int *other_pic, int *tex_col)
@@ -1523,7 +1633,7 @@ static void ApplyBisectorWallTex(int tx, int ty, long adj_x, long adj_y, boolean
       wt &= 63;
       *wallpic = vertwall[wt];
       *other_pic = horizwall[wt];
-      if(sp != CELL_QUARTERCOL && sp != CELL_FILL180)
+      if(!was_vert && sp != CELL_QUARTERCOL && sp != CELL_FILL180)
       {
          *tex_col = (int)(((adj_y + texdelta) >> 4) & 0xfc0);
          if(w_tx < tx)
@@ -1538,7 +1648,7 @@ static void ApplyBisectorWallTex(int tx, int ty, long adj_x, long adj_y, boolean
       wt &= 63;
       *wallpic = horizwall[wt];
       *other_pic = vertwall[wt];
-      if(sp != CELL_QUARTERCOL && sp != CELL_FILL180)
+      if(was_vert && sp != CELL_QUARTERCOL && sp != CELL_FILL180)
       {
          *tex_col = (int)(((adj_x + texdelta) >> 4) & 0xfc0);
          if(h_ty > ty)
@@ -1653,6 +1763,7 @@ void HitVertWall (void)
         int texture;
         int wh;
         int tx, ty;
+        int pillar_other_pic = -1;
         long old_xint, old_yint, adj_xint, adj_yint;
 
         texture = ((yintercept+texdelta)>>4)&0xfc0;
@@ -1677,7 +1788,18 @@ void HitVertWall (void)
         old_yint = yintercept;
         tx = xtile - xtilestep;
         ty = (int)(yintercept >> TILESHIFT);
-        if (opt_edge_control)
+        if (opt_edge_control && xtile >= 0 && xtile < mapwidth && ty >= 0 && ty < mapheight &&
+            tileheight[xtile][ty].special == CELL_PILLAR)
+        {
+                long ox, oy;
+                if (PillarRayTest(xtile, ty, xintercept, yintercept, &ox, &oy))
+                {
+                        xintercept = ox;
+                        yintercept = oy;
+                        ApplyPillarTex(xtile, ty, ox, oy, &wallpic, &pillar_other_pic, &texture);
+                }
+        }
+        else if (opt_edge_control)
                 ApplyEdgeControlVert(tx, ty, xtile, ty);
 
         wh = CalcHeight();
@@ -1692,7 +1814,7 @@ void HitVertWall (void)
                 short wall_top = cur_ceilz;
                 boolean is_niche_back = false;
                 boolean is_door_jamb = ((tilehit & 0x40) && (tilemap[xtile - xtilestep][ytile] & 0x80));
-                int other_pic = horizwall[tilehit & ~0x40];
+                int other_pic = (pillar_other_pic >= 0) ? pillar_other_pic : horizwall[tilehit & ~0x40];
                 if (!is_door_jamb)
                         ApplyBisectorWallTex(tx, ty, adj_xint, adj_yint, true, &wallpic, &other_pic, &texture);
                 if (!is_door_jamb && tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight)
@@ -1750,7 +1872,18 @@ void HitVertWall (void)
                                          (xtilestep == -1) ? FILLET_SE : FILLET_SW))
                                 col_blend_level = 4;
                         if (col_blend_level > 0)
+                        {
+                                if (tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                                    (tileheight[tx][ty].special == CELL_FILL90 ||
+                                     tileheight[tx][ty].special == CELL_FULL90))
+                                {
+                                        int tc = (texture >> 6) & 63;
+                                        if (tc < 3) tc = 3;
+                                        else if (tc > 60) tc = 60;
+                                        texture = tc << 6;
+                                }
                                 col_blend_tex = Pages + (other_pic << 12) + texture;
+                        }
                 }
                 col_dark_room = IsCellDark(tx, ty);
                 DrawWallSlice(pixx, cur_floorz, wall_top, wh, Pages+(wallpic<<12)+texture, col_ytop, col_ybot);
@@ -1779,6 +1912,7 @@ void HitHorizWall (void)
         int texture;
         int wh;
         int tx, ty;
+        int pillar_other_pic = -1;
         long old_xint, old_yint, adj_xint, adj_yint;
 
         texture = ((xintercept+texdelta)>>4)&0xfc0;
@@ -1802,7 +1936,18 @@ void HitHorizWall (void)
         old_yint = yintercept;
         tx = (int)(xintercept >> TILESHIFT);
         ty = ytile - ytilestep;
-        if (opt_edge_control)
+        if (opt_edge_control && tx >= 0 && tx < mapwidth && ytile >= 0 && ytile < mapheight &&
+            tileheight[tx][ytile].special == CELL_PILLAR)
+        {
+                long ox, oy;
+                if (PillarRayTest(tx, ytile, xintercept, yintercept, &ox, &oy))
+                {
+                        xintercept = ox;
+                        yintercept = oy;
+                        ApplyPillarTex(tx, ytile, ox, oy, &wallpic, &pillar_other_pic, &texture);
+                }
+        }
+        else if (opt_edge_control)
                 ApplyEdgeControlHoriz(tx, ty, tx, ytile);
 
         wh = CalcHeight();
@@ -1817,7 +1962,7 @@ void HitHorizWall (void)
                 short wall_top = cur_ceilz;
                 boolean is_niche_back = false;
                 boolean is_door_jamb = ((tilehit & 0x40) && (tilemap[xtile][ytile - ytilestep] & 0x80));
-                int other_pic = vertwall[tilehit & ~0x40];
+                int other_pic = (pillar_other_pic >= 0) ? pillar_other_pic : vertwall[tilehit & ~0x40];
                 if (!is_door_jamb)
                         ApplyBisectorWallTex(tx, ty, adj_xint, adj_yint, false, &wallpic, &other_pic, &texture);
                 if (!is_door_jamb && tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight)
@@ -1875,7 +2020,18 @@ void HitHorizWall (void)
                                          (ytilestep == -1) ? FILLET_SE : FILLET_NE))
                                 col_blend_level = 4;
                         if (col_blend_level > 0)
+                        {
+                                if (tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                                    (tileheight[tx][ty].special == CELL_FILL90 ||
+                                     tileheight[tx][ty].special == CELL_FULL90))
+                                {
+                                        int tc = (texture >> 6) & 63;
+                                        if (tc < 3) tc = 3;
+                                        else if (tc > 60) tc = 60;
+                                        texture = tc << 6;
+                                }
                                 col_blend_tex = Pages + (other_pic << 12) + texture;
+                        }
                 }
                 col_dark_room = IsCellDark(tx, ty);
                 DrawWallSlice(pixx, cur_floorz, wall_top, wh, Pages+(wallpic<<12)+texture, col_ytop, col_ybot);
@@ -2488,6 +2644,8 @@ int     CalcRotate (objtype *ob)
 }
 
 
+static int sprite_flip_v = 0;
+
 void ScaleShape (int xcenter, int shapenum, unsigned height)
 {
         t_compshape   *shape;
@@ -2560,29 +2718,66 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
                                                 newstart=(*(line+1));
                                                 j=starty;
                                                 ycnt=j*pixheight;
-                                                screndy=(ycnt>>6)+upperedge;
-                                                if(screndy<0) vmem=vbuf+(lpix>>2);
-                                                else vmem=vbuf+screndy*80+(lpix>>2);
-                                                for(;j<endy;j++)
+                                                if(sprite_flip_v)
                                                 {
-                                                        scrstarty=screndy;
-                                                        ycnt+=pixheight;
-                                                        screndy=(ycnt>>6)+upperedge;
-                                                        if(scrstarty!=screndy && screndy>0)
+                                                        int bot_y = upperedge;
+                                                        screndy = bot_y - (ycnt >> 6);
+                                                        for(;j<endy;j++)
                                                         {
-#ifdef SHADE_COUNT
-                                                                col=curshades[((byte _seg *)shape)[newstart+j]];
-#else
-                                                                col=((byte *)shape)[newstart+j];
-#endif
-                                                                if(scrstarty<0) scrstarty=0;
-                                                                if(screndy>viewheight) screndy=viewheight,j=endy;
-
-                                                                while(scrstarty<screndy)
+                                                                int y_hi, y_lo;
+                                                                scrstarty = screndy;
+                                                                ycnt += pixheight;
+                                                                screndy = bot_y - (ycnt >> 6);
+                                                                if(scrstarty != screndy && scrstarty > 0)
                                                                 {
-                                                                        *vmem=col;
-                                                                        vmem+=80;
-                                                                        scrstarty++;
+#ifdef SHADE_COUNT
+                                                                        col=curshades[((byte _seg *)shape)[newstart+j]];
+#else
+                                                                        col=((byte *)shape)[newstart+j];
+#endif
+                                                                        y_hi = screndy;
+                                                                        y_lo = scrstarty;
+                                                                        if(y_hi < 0) y_hi = 0;
+                                                                        if(y_lo > viewheight) y_lo = viewheight;
+                                                                        if(y_hi < y_lo)
+                                                                        {
+                                                                                vmem = vbuf + y_hi * 80 + (lpix >> 2);
+                                                                                while(y_hi < y_lo)
+                                                                                {
+                                                                                        *vmem = col;
+                                                                                        vmem += 80;
+                                                                                        y_hi++;
+                                                                                }
+                                                                        }
+                                                                }
+                                                        }
+                                                }
+                                                else
+                                                {
+                                                        screndy=(ycnt>>6)+upperedge;
+                                                        if(screndy<0) vmem=vbuf+(lpix>>2);
+                                                        else vmem=vbuf+screndy*80+(lpix>>2);
+                                                        for(;j<endy;j++)
+                                                        {
+                                                                scrstarty=screndy;
+                                                                ycnt+=pixheight;
+                                                                screndy=(ycnt>>6)+upperedge;
+                                                                if(scrstarty!=screndy && screndy>0)
+                                                                {
+#ifdef SHADE_COUNT
+                                                                        col=curshades[((byte _seg *)shape)[newstart+j]];
+#else
+                                                                        col=((byte *)shape)[newstart+j];
+#endif
+                                                                        if(scrstarty<0) scrstarty=0;
+                                                                        if(screndy>viewheight) screndy=viewheight,j=endy;
+
+                                                                        while(scrstarty<screndy)
+                                                                        {
+                                                                                *vmem=col;
+                                                                                vmem+=80;
+                                                                                scrstarty++;
+                                                                        }
                                                                 }
                                                         }
                                                 }
@@ -2690,6 +2885,7 @@ typedef struct
         short   viewx,
                 viewheight,
                 shapenum;
+        byte    double_tall;
 } visobj_t;
 
 visobj_t        vislist[MAXVISABLE];
@@ -2727,6 +2923,15 @@ void DrawScaleds (void)
                 if (!visptr->viewheight)
                         continue;                                               // to close to the object
 
+                visptr->double_tall = (opt_high_ceil &&
+                        (statptr->shapenum == SPR_STAT_7
+#ifdef SPEAR
+                         || statptr->shapenum == SPR_STAT_48
+#endif
+                        ) &&
+                        statptr->tilex < (byte)mapwidth && statptr->tiley < (byte)mapheight &&
+                        tileheight[statptr->tilex][statptr->tiley].ceilz >= TILE_UNIT_HEIGHT * 2) ? 1 : 0;
+
                 if (visptr < &vislist[MAXVISABLE-1])    // don't let it overflow
                         visptr++;
         }
@@ -2763,6 +2968,7 @@ void DrawScaleds (void)
 
                         visptr->viewx = obj->viewx;
                         visptr->viewheight = obj->viewheight;
+                        visptr->double_tall = 0;
                         if (visptr->shapenum == -1)
                                 visptr->shapenum = obj->temp1;  // special shape
 
@@ -2800,6 +3006,12 @@ void DrawScaleds (void)
                 //
                 // draw farthest
                 //
+                if (farthest->double_tall)
+                {
+                        sprite_flip_v = 1;
+                        ScaleShape(farthest->viewx,farthest->shapenum,farthest->viewheight);
+                        sprite_flip_v = 0;
+                }
                 ScaleShape(farthest->viewx,farthest->shapenum,farthest->viewheight);
 
                 farthest->viewheight = 32000;
@@ -3206,9 +3418,10 @@ vertentry:
                         if (opt_edge_control)
                         {
                                 int wy = (int)(yintercept >> TILESHIFT);
-                                if (xtile >= 0 && xtile < mapwidth && wy >= 0 && wy < mapheight &&
-                                    tileheight[xtile][wy].special == CELL_BEVEL90)
+                                if (xtile >= 0 && xtile < mapwidth && wy >= 0 && wy < mapheight)
                                 {
+                                    if (tileheight[xtile][wy].special == CELL_BEVEL90)
+                                    {
                                         byte bf = tilefillet[xtile][wy];
                                         long frac = yintercept & 0xffffL;
                                         byte b1 = (xtilestep == -1) ? FILLET_NE : FILLET_NW;
@@ -3218,6 +3431,14 @@ vertentry:
                                         if ((frac < 0x4000L && (bf & b1) && !Bevel90RayTest(xtile, wy, b1, hx, yintercept, &ox, &oy)) ||
                                             (frac >= 0xc000L && (bf & b2) && !Bevel90RayTest(xtile, wy, b2, hx, yintercept, &ox, &oy)))
                                                 goto passvert;
+                                    }
+                                    else if (tileheight[xtile][wy].special == CELL_PILLAR)
+                                    {
+                                        long hx = (xtilestep == -1) ? (xintercept + TILEGLOBAL) : xintercept;
+                                        long ox, oy;
+                                        if (!PillarRayTest(xtile, wy, hx, yintercept, &ox, &oy))
+                                                goto passvert;
+                                    }
                                 }
                         }
                         HitVertWall();
@@ -3437,9 +3658,10 @@ horizentry:
                         if (opt_edge_control)
                         {
                                 int wx = (int)(xintercept >> TILESHIFT);
-                                if (wx >= 0 && wx < mapwidth && ytile >= 0 && ytile < mapheight &&
-                                    tileheight[wx][ytile].special == CELL_BEVEL90)
+                                if (wx >= 0 && wx < mapwidth && ytile >= 0 && ytile < mapheight)
                                 {
+                                    if (tileheight[wx][ytile].special == CELL_BEVEL90)
+                                    {
                                         byte bf = tilefillet[wx][ytile];
                                         long frac = xintercept & 0xffffL;
                                         byte b1 = (ytilestep == -1) ? FILLET_SW : FILLET_NW;
@@ -3449,6 +3671,14 @@ horizentry:
                                         if ((frac < 0x4000L && (bf & b1) && !Bevel90RayTest(wx, ytile, b1, xintercept, hy, &ox, &oy)) ||
                                             (frac >= 0xc000L && (bf & b2) && !Bevel90RayTest(wx, ytile, b2, xintercept, hy, &ox, &oy)))
                                                 goto passhoriz;
+                                    }
+                                    else if (tileheight[wx][ytile].special == CELL_PILLAR)
+                                    {
+                                        long hy = (ytilestep == -1) ? (yintercept + TILEGLOBAL) : yintercept;
+                                        long ox, oy;
+                                        if (!PillarRayTest(wx, ytile, xintercept, hy, &ox, &oy))
+                                                goto passhoriz;
+                                    }
                                 }
                         }
                         HitHorizWall();

@@ -521,7 +521,26 @@ static int WallTexRow(int z, int z_top)
 static byte wall_shade_lut[8][256];
 static byte dark_wall_shade_lut[8][256];
 static byte half_bright_lut[256];
+static byte ident_lut[256];
 static boolean wall_shade_built = false;
+
+#ifdef USE_ASM
+#if AREATILE != 107 || NUMAREAS != 37
+#error "Update AREATILE/NUMAREAS in WL_DRAW_A.ASM"
+#endif
+extern "C" {
+void __cdecl AsmDrawWallFast(byte *vmem, int count, long z_fp, long z_step,
+                             const byte *tex, const byte *slut, int is_tall);
+void __cdecl AsmDrawVaultSpan(byte *vmem, int count, long z_fp, long z_step,
+                              long v_fp, long v_step, const byte *tex_base,
+                              const byte *slut, int mode);
+void __cdecl AsmDrawPlaneRow(byte *dst, int row_bytes, long wx, long wy,
+                             long step4_x, long step4_y, const word *map0,
+                             byte **area_ftex, const byte *area_dark,
+                             const byte *lit_slut, const byte *dark_slut,
+                             const byte *cur_ftex, const byte *cur_slut);
+}
+#endif
 static int col_shade_level = -1;
 static byte *col_blend_tex = NULL;
 static int col_blend_level = 0;
@@ -586,6 +605,8 @@ static void BuildFastMathLUTs(void)
       smooth32_fp[i] = (long)((s * s * (3.0 - 2.0 * s)) * 65536.0);
    }
    BuildWhLUT();
+   for(i = 0; i < 256; i++)
+      ident_lut[i] = (byte)i;
    fast_luts_built = true;
 }
 
@@ -725,6 +746,10 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
 
    if(!col_blend_tex || col_blend_level <= 0)
    {
+#ifdef USE_ASM
+      AsmDrawWallFast(vmem, y_cur - y_start + 1, z_fp, z_step, tex,
+                      slut ? slut : ident_lut, (ztop > 64) ? 1 : 0);
+#else
       while(y_cur >= y_start)
       {
          int z_tex = (int)(z_fp >> 16);
@@ -745,6 +770,7 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
          y_cur--;
          z_fp += z_step;
       }
+#endif
    }
    else
    {
@@ -804,6 +830,17 @@ static void DrawVaultSpan(int y_target, int wpic, int v0, int v1, int z0, int z1
 
    y_end = (y_target - 1 < col_ybot) ? (y_target - 1) : col_ybot;
    vmem = vbuf + col_ytop * 80 + (pixx >> 2);
+#ifdef USE_ASM
+   {
+      int cnt = y_end - col_ytop + 1;
+      if(cnt > 0)
+      {
+         AsmDrawVaultSpan(vmem, cnt, z_fp, z_step, v_fp, v_step, tex_base,
+                          slut ? slut : (vault_dark ? half_bright_lut : ident_lut), 0);
+         col_ytop += cnt;
+      }
+   }
+#else
    while(col_ytop <= y_end)
    {
       int z_interp = (int)(z_fp >> 16);
@@ -823,6 +860,7 @@ static void DrawVaultSpan(int y_target, int wpic, int v0, int v1, int z0, int z1
       z_fp += z_step;
       v_fp += v_step;
    }
+#endif
 }
 
 static int VaultHeightOffset(int d)
@@ -1094,7 +1132,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
    boolean nw_sol, ne_sol, sw_sol, se_sol;
    int steps = 16;
    int k;
-   long dx, dy;
+   long dx, dy, dist0, dist1, ddist;
    boolean vault_dark;
    byte vflags;
    int prev_z_v, prev_v_tex, prev_d;
@@ -1153,7 +1191,21 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       int uy1_raw = (int)((y1 - ((long)ty << TILESHIFT)) >> 10);
       int ux0 = ux0_raw, uy0 = uy0_raw;
       int d0 = 64, vt0, wpic0 = -1;
-      long dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
+      dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
+      dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
+      ddist = dist1 - dist0;
+
+      if(dist0 >= 1024 && dist1 >= 1024)
+      {
+         unsigned long d9_0 = (unsigned long)(dist0 >> 9);
+         unsigned long d9_1 = (unsigned long)(dist1 >> 9);
+         int wh0_chk = (d9_0 < 4096UL) ? wh_lut[d9_0] : (int)((heightnumerator >> 1) / (long)d9_0);
+         int wh1_chk = (d9_1 < 4096UL) ? wh_lut[d9_1] : (int)((heightnumerator >> 1) / (long)d9_1);
+         int min_wh = (wh0_chk < wh1_chk) ? wh0_chk : wh1_chk;
+         int y_max_poss = viewheight / 2 - (int)(((long)(cur_ceilz - 32 - cur_viewz) * (long)min_wh) / 256L);
+         if(y_max_poss <= col_ytop)
+            return;
+      }
 
       if(!vflags)
       {
@@ -1165,7 +1217,6 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
                (nw_sol && need_w && need_n) || (ne_sol && need_e && need_n) ||
                (sw_sol && need_w && need_s) || (se_sol && need_e && need_s) ))
          {
-            long dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
             if(dist1 >= 1024)
             {
                unsigned long d9_1 = (unsigned long)(dist1 >> 9);
@@ -1220,14 +1271,16 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
    for(k = 1; k <= steps; k++)
    {
       long t_fp = t_lut[k];
-      long px = x0 + FixedMul(dx, t_fp);
-      long py = y0 + FixedMul(dy, t_fp);
-      long dist = FixedMul(px - viewx, viewcos) - FixedMul(py - viewy, viewsin);
+      long dist = dist0 + FixedMul(ddist, t_fp);
+      long px, py;
       unsigned long d9;
       int wh, ux_raw, uy_raw, ux, uy, d_min, v_tex, wpic, z_v, y_v;
 
       if(dist < 1024)
          continue;
+
+      px = x0 + FixedMul(dx, t_fp);
+      py = y0 + FixedMul(dy, t_fp);
 
       d9 = (unsigned long)(dist >> 9);
       wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
@@ -1424,6 +1477,8 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
    {
       boolean vault_dark = IsCellDark(tx, ty);
       long dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
+      long dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
+      long ddist = dist1 - dist0;
       const long *t_lut;
       int prev_z_v, prev_v_tex, prev_u;
       if(vault_dark && !wall_shade_built)
@@ -1441,15 +1496,17 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
       for(k = 1; k <= steps; k++)
       {
          long t_fp = t_lut[k];
-         long px = x0 + FixedMul(dx, t_fp);
-         long py = y0 + FixedMul(dy, t_fp);
-         long dist = FixedMul(px - viewx, viewcos) - FixedMul(py - viewy, viewsin);
+         long dist = dist0 + FixedMul(ddist, t_fp);
+         long px, py;
          unsigned long d9;
          int wh, u, v_tex, z_v, y_v, y_end, wpic;
          byte *vmem;
 
          if(dist < 1024)
             continue;
+
+         px = x0 + FixedMul(dx, t_fp);
+         py = y0 + FixedMul(dy, t_fp);
 
          d9 = (unsigned long)(dist >> 9);
          wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
@@ -1490,6 +1547,16 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
             vmem = vbuf + col_ytop * 80 + (pixx >> 2);
             {
                byte *tex_base = Pages + (wpic << 12);
+#ifdef USE_ASM
+               int cnt = y_end - col_ytop + 1;
+               if(cnt > 0)
+               {
+                  int mode = ((ns_corridor && u < 32) || (!ns_corridor && u >= 32)) ? 2 : 1;
+                  AsmDrawVaultSpan(vmem, cnt, z_fp, z_step, v_fp, v_step, tex_base,
+                                   slut ? slut : (vault_dark ? half_bright_lut : ident_lut), mode);
+                  col_ytop += cnt;
+               }
+#else
                while(col_ytop <= y_end)
                {
                   int z_interp = (int)(z_fp >> 16);
@@ -1507,6 +1574,7 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
                   z_fp += z_step;
                   v_fp += v_step;
                }
+#endif
             }
             if(col_ytop > col_ybot)
                break;
@@ -2774,6 +2842,8 @@ static void BuildWallShadeLUT(void)
                 for (i = 0; i < 256; i++)
                         dark_wall_shade_lut[s][i] = half_bright_lut[wall_shade_lut[s][i]];
         }
+        for (i = 0; i < 256; i++)
+                ident_lut[i] = (byte)i;
         wall_shade_built = true;
 }
 
@@ -2905,6 +2975,79 @@ void VGAClearScreen (void)
         }
 }
 
+static long plane_row_dist[3][MAXSCANLINES];
+static long plane_row_step256[3][MAXSCANLINES];
+static byte *plane_ceil_lit[3][MAXSCANLINES];
+static byte *plane_ceil_dark[3][MAXSCANLINES];
+static long floor_row_dist[MAXSCANLINES];
+static long floor_row_step256[MAXSCANLINES];
+static byte *floor_lit_lut[MAXSCANLINES];
+static byte *floor_dark_lut[MAXSCANLINES];
+static int plane_lut_vh = -1, plane_lut_vw = -1;
+static long plane_lut_hn = -1, plane_lut_sc = -1;
+static boolean plane_lut_opt = false;
+
+static void BuildPlaneRowLUT(void)
+{
+        int half_h = viewheight >> 1;
+        int shade_h = (half_h * 3) / 4;
+        double dscale = (double)scale;
+        int ci, y;
+        static const double cdz_vals[3] = { 32.0, 64.0, 96.0 };
+
+        if (!wall_shade_built)
+                BuildWallShadeLUT();
+
+        for (ci = 0; ci < 3; ci++)
+        {
+                double ceil_dz = cdz_vals[ci];
+                double dz_scale = 32.0 / ceil_dz;
+                for (y = 0; y < half_h; y++)
+                {
+                        double row_dy = (double)(half_h - y) - 0.5;
+                        double row_dist = (ceil_dz * (double)heightnumerator) / row_dy;
+                        int dy = half_h - 1 - y;
+                        int dy_eq = (int)((double)dy * dz_scale);
+                        plane_row_dist[ci][y] = (long)row_dist;
+                        plane_row_step256[ci][y] = (long)((row_dist / dscale) * 256.0);
+                        plane_ceil_lit[ci][y] = wall_shade_lut[1];
+                        plane_ceil_dark[ci][y] = dark_wall_shade_lut[1];
+                        if (opt_planes && shade_h > 0 && dy_eq < shade_h)
+                        {
+                                int s = (7 - (dy_eq * 8) / shade_h) + 2;
+                                if (s < 1) s = 1;
+                                if (s > 7) s = 7;
+                                plane_ceil_lit[ci][y] = wall_shade_lut[s];
+                                plane_ceil_dark[ci][y] = dark_wall_shade_lut[s];
+                        }
+                }
+        }
+        for (y = half_h; y < viewheight; y++)
+        {
+                double row_dy = (double)(y - half_h) + 0.5;
+                double row_dist = (32.0 * (double)heightnumerator) / row_dy;
+                int dy = y - half_h;
+                floor_row_dist[y] = (long)row_dist;
+                floor_row_step256[y] = (long)((row_dist / dscale) * 256.0);
+                floor_lit_lut[y] = NULL;
+                floor_dark_lut[y] = half_bright_lut;
+                if (opt_planes && shade_h > 0 && dy < shade_h)
+                {
+                        int s = 7 - (dy * 8) / shade_h;
+                        if (s < 0) s = 0;
+                        if (s > 7) s = 7;
+                        floor_lit_lut[y] = wall_shade_lut[s];
+                        floor_dark_lut[y] = dark_wall_shade_lut[s];
+                }
+        }
+
+        plane_lut_vh = viewheight;
+        plane_lut_vw = viewwidth;
+        plane_lut_hn = heightnumerator;
+        plane_lut_sc = scale;
+        plane_lut_opt = opt_planes;
+}
+
 static void DrawTexturedFloor(void)
 {
         int half_h = viewheight >> 1;
@@ -2912,19 +3055,19 @@ static void DrawTexturedFloor(void)
         int half_w = viewwidth >> 1;
         int y, p, xb, a;
         int def_area = 0;
+        int ci = 0;
         byte *area_ftex[NUMAREAS];
         byte area_dark[NUMAREAS];
-        double fcos = (double)viewcos / 65536.0;
-        double fsin = (double)viewsin / 65536.0;
-        double dscale = (double)scale;
-        double ceil_dz = 32.0;
+        long base_x_off_fp;
         PROF_SCOPE(PROF_TEX_PLANES);
 
         if (!opt_floors)
                 return;
 
-        if (!wall_shade_built)
-                BuildWallShadeLUT();
+        if (plane_lut_vh != viewheight || plane_lut_vw != viewwidth ||
+            plane_lut_hn != heightnumerator || plane_lut_sc != scale ||
+            plane_lut_opt != opt_planes)
+                BuildPlaneRowLUT();
 
         if (player && player->areanumber < NUMAREAS)
                 def_area = player->areanumber;
@@ -2941,7 +3084,9 @@ static void DrawTexturedFloor(void)
                 if (ctx >= 0 && ctx < mapwidth && cty >= 0 && cty < mapheight &&
                     tileheight[ctx][cty].ceilz > TILE_UNIT_HEIGHT)
                 {
-                        ceil_dz = (double)(tileheight[ctx][cty].ceilz - 32);
+                        int dz = tileheight[ctx][cty].ceilz - 32;
+                        if (dz >= 96) ci = 2;
+                        else if (dz >= 64) ci = 1;
                 }
         }
 
@@ -2951,64 +3096,37 @@ static void DrawTexturedFloor(void)
                 area_dark[a] = opt_room_light && !area_has_lamp[a];
         }
 
+        base_x_off_fp = ((long)(-half_w) << 16) + 0x8000L;
         {
                 static long row_wx0[MAXSCANLINES], row_wy0[MAXSCANLINES];
                 static long row_sx[MAXSCANLINES], row_sy[MAXSCANLINES];
                 static long row_s4x[MAXSCANLINES], row_s4y[MAXSCANLINES];
-                static byte *row_lit_slut[MAXSCANLINES], *row_dark_slut[MAXSCANLINES];
-                int shade_h = (half_h * 3) / 4;
-                double base_x_off = (double)(-half_w) + 0.5;
 
                 for (y = 0; y < half_h; y++)
                 {
-                        double row_dy = (double)(half_h - y) - 0.5;
-                        double row_dist = (ceil_dz * (double)heightnumerator) / row_dy;
-                        double step_scale = row_dist / dscale;
-                        double step_x = step_scale * fsin;
-                        double step_y = step_scale * fcos;
-                        int dy = half_h - 1 - y;
-                        int dy_eq = (int)((double)dy * (32.0 / ceil_dz));
-                        row_sx[y] = (long)step_x;
-                        row_sy[y] = (long)step_y;
-                        row_s4x[y] = (long)(step_x * 4.0);
-                        row_s4y[y] = (long)(step_y * 4.0);
-                        row_wx0[y] = (long)((double)viewx + row_dist * fcos + base_x_off * step_x);
-                        row_wy0[y] = (long)((double)viewy - row_dist * fsin + base_x_off * step_y);
-                        row_lit_slut[y] = wall_shade_lut[1];
-                        row_dark_slut[y] = dark_wall_shade_lut[1];
-                        if (opt_planes && shade_h > 0 && dy_eq < shade_h)
-                        {
-                                int s = (7 - (dy_eq * 8) / shade_h) + 2;
-                                if (s < 1) s = 1;
-                                if (s > 7) s = 7;
-                                row_lit_slut[y] = wall_shade_lut[s];
-                                row_dark_slut[y] = dark_wall_shade_lut[s];
-                        }
+                        long rdist = plane_row_dist[ci][y];
+                        long s256 = plane_row_step256[ci][y];
+                        long sx = FixedMul(s256, viewsin) >> 8;
+                        long sy = FixedMul(s256, viewcos) >> 8;
+                        row_sx[y] = sx;
+                        row_sy[y] = sy;
+                        row_s4x[y] = sx << 2;
+                        row_s4y[y] = sy << 2;
+                        row_wx0[y] = viewx + FixedMul(rdist, viewcos) + FixedMul(base_x_off_fp, sx);
+                        row_wy0[y] = viewy - FixedMul(rdist, viewsin) + FixedMul(base_x_off_fp, sy);
                 }
                 for (y = half_h; y < viewheight; y++)
                 {
-                        double row_dy = (double)(y - half_h) + 0.5;
-                        double row_dist = (32.0 * (double)heightnumerator) / row_dy;
-                        double step_scale = row_dist / dscale;
-                        double step_x = step_scale * fsin;
-                        double step_y = step_scale * fcos;
-                        int dy = y - half_h;
-                        row_sx[y] = (long)step_x;
-                        row_sy[y] = (long)step_y;
-                        row_s4x[y] = (long)(step_x * 4.0);
-                        row_s4y[y] = (long)(step_y * 4.0);
-                        row_wx0[y] = (long)((double)viewx + row_dist * fcos + base_x_off * step_x);
-                        row_wy0[y] = (long)((double)viewy - row_dist * fsin + base_x_off * step_y);
-                        row_lit_slut[y] = NULL;
-                        row_dark_slut[y] = half_bright_lut;
-                        if (opt_planes && shade_h > 0 && dy < shade_h)
-                        {
-                                int s = 7 - (dy * 8) / shade_h;
-                                if (s < 0) s = 0;
-                                if (s > 7) s = 7;
-                                row_lit_slut[y] = wall_shade_lut[s];
-                                row_dark_slut[y] = dark_wall_shade_lut[s];
-                        }
+                        long rdist = floor_row_dist[y];
+                        long s256 = floor_row_step256[y];
+                        long sx = FixedMul(s256, viewsin) >> 8;
+                        long sy = FixedMul(s256, viewcos) >> 8;
+                        row_sx[y] = sx;
+                        row_sy[y] = sy;
+                        row_s4x[y] = sx << 2;
+                        row_s4y[y] = sy << 2;
+                        row_wx0[y] = viewx + FixedMul(rdist, viewcos) + FixedMul(base_x_off_fp, sx);
+                        row_wy0[y] = viewy - FixedMul(rdist, viewsin) + FixedMul(base_x_off_fp, sy);
                 }
 
         for (p = 0; p < 4; p++)
@@ -3018,16 +3136,23 @@ static void DrawTexturedFloor(void)
                 PROF_SCOPE(PROF_TEX_CEIL);
                 for (y = 0; y < half_h; y++)
                 {
-                        long wx = row_wx0[y] + p * row_sx[y];
-                        long wy = row_wy0[y] + p * row_sy[y];
+                        long wx = row_wx0[y];
+                        long wy = row_wy0[y];
                         long step4_x = row_s4x[y];
                         long step4_y = row_s4y[y];
                         byte *dst = vbuf + y * 80;
-                        byte *lit_slut = row_lit_slut[y];
-                        byte *dark_slut = row_dark_slut[y];
-                        int prev_tx = -1, prev_ty = -1;
+                        byte *lit_slut = plane_ceil_lit[ci][y];
+                        byte *dark_slut = plane_ceil_dark[ci][y];
                         byte *cur_ftex = area_ftex[def_area];
                         byte *cur_slut = area_dark[def_area] ? dark_slut : lit_slut;
+#ifdef USE_ASM
+                        (void)xb;
+                        AsmDrawPlaneRow(dst, row_bytes, wx, wy, step4_x, step4_y, mapsegs[0],
+                                        area_ftex, area_dark,
+                                        lit_slut ? lit_slut : ident_lut, dark_slut,
+                                        cur_ftex, cur_slut ? cur_slut : ident_lut);
+#else
+                        int prev_tx = -1, prev_ty = -1;
 
                         for (xb = 0; xb < row_bytes; xb++)
                         {
@@ -3054,22 +3179,31 @@ static void DrawTexturedFloor(void)
                                 wx += step4_x;
                                 wy += step4_y;
                         }
+#endif
+                        row_wx0[y] += row_sx[y];
+                        row_wy0[y] += row_sy[y];
                 }
                 }
                 {
                 PROF_SCOPE(PROF_TEX_FLOOR);
                 for (y = half_h; y < viewheight; y++)
                 {
-                        long wx = row_wx0[y] + p * row_sx[y];
-                        long wy = row_wy0[y] + p * row_sy[y];
+                        long wx = row_wx0[y];
+                        long wy = row_wy0[y];
                         long step4_x = row_s4x[y];
                         long step4_y = row_s4y[y];
                         byte *dst = vbuf + y * 80;
-                        byte *lit_slut = row_lit_slut[y];
-                        byte *dark_slut = row_dark_slut[y];
-                        int prev_tx = -1, prev_ty = -1;
+                        byte *lit_slut = floor_lit_lut[y];
+                        byte *dark_slut = floor_dark_lut[y];
                         byte *cur_ftex = area_ftex[def_area];
                         byte *cur_slut = area_dark[def_area] ? dark_slut : lit_slut;
+#ifdef USE_ASM
+                        AsmDrawPlaneRow(dst, row_bytes, wx, wy, step4_x, step4_y, mapsegs[0],
+                                        area_ftex, area_dark,
+                                        lit_slut ? lit_slut : ident_lut, dark_slut,
+                                        cur_ftex, cur_slut ? cur_slut : ident_lut);
+#else
+                        int prev_tx = -1, prev_ty = -1;
 
                         for (xb = 0; xb < row_bytes; xb++)
                         {
@@ -3100,6 +3234,9 @@ static void DrawTexturedFloor(void)
                                 wx += step4_x;
                                 wy += step4_y;
                         }
+#endif
+                        row_wx0[y] += row_sx[y];
+                        row_wy0[y] += row_sy[y];
                 }
                 }
         }

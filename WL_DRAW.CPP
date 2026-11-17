@@ -4,6 +4,146 @@
 #include <dos.h>
 #pragma hdrstop
 
+#define PROFILE_WOLF 0
+
+#if PROFILE_WOLF
+#include <stdio.h>
+
+static unsigned long prof_rdtsc(void);
+#pragma aux prof_rdtsc = \
+   "rdtsc" \
+   value [eax] \
+   modify [edx];
+
+enum {
+   PROF_THREED = 0,
+   PROF_VGACLEAR,
+   PROF_TEX_PLANES,
+   PROF_TEX_CEIL,
+   PROF_TEX_FLOOR,
+   PROF_WALLREFRESH,
+   PROF_DRAW_SLICE,
+   PROF_VAULT_SPAN,
+   PROF_ROOM_VAULT,
+   PROF_ARCH_VAULT,
+   PROF_HT_VERT,
+   PROF_HT_HORIZ,
+   PROF_RADIAL_FILLET,
+   PROF_QUARTER_COL,
+   PROF_BEVEL90,
+   PROF_PILLAR_RAY,
+   PROF_PILLAR_TEX,
+   PROF_BISECTOR_TEX,
+   PROF_CORNER_SHADE,
+   PROF_FILLET_BLEND,
+   PROF_FOG_SHADE,
+   PROF_BLEND50,
+   PROF_DRAW_SCALEDS,
+   PROF_COUNT
+};
+
+typedef struct {
+   const char *name;
+   unsigned long calls;
+   double total_cycles;
+} prof_slot_t;
+
+static prof_slot_t prof_slots[PROF_COUNT] = {
+   {"ThreeDRefresh (total)",    0, 0.0},
+   {"VGAClearScreen",           0, 0.0},
+   {"DrawTexturedFloor (tot)",  0, 0.0},
+   {"  DrawTexturedCeil",       0, 0.0},
+   {"  DrawTexturedFloorPass",  0, 0.0},
+   {"WallRefresh",              0, 0.0},
+   {"DrawWallSlice",            0, 0.0},
+   {"DrawVaultSpan",            0, 0.0},
+   {"DrawRoomVault",            0, 0.0},
+   {"DrawArchVault",            0, 0.0},
+   {"CheckHeightTransVert",     0, 0.0},
+   {"CheckHeightTransHoriz",    0, 0.0},
+   {"ApplyRadialFillet",        0, 0.0},
+   {"ApplyQuarterCol",          0, 0.0},
+   {"Bevel90RayTest",           0, 0.0},
+   {"PillarRayTest",            0, 0.0},
+   {"ApplyPillarTex",           0, 0.0},
+   {"ApplyBisectorWallTex",     0, 0.0},
+   {"CalcCornerShadeLevel",     0, 0.0},
+   {"CalcFilletBlendLevel",     0, 0.0},
+   {"CalcFogShadeLevel",        0, 0.0},
+   {"Blend50",                  0, 0.0},
+   {"DrawScaleds",              0, 0.0}
+};
+
+static unsigned long prof_frames = 0;
+
+struct ProfScope {
+   int id;
+   unsigned long t0;
+   ProfScope(int i) : id(i), t0(prof_rdtsc()) {}
+   ~ProfScope() {
+      unsigned long dt = prof_rdtsc() - t0;
+      prof_slots[id].calls++;
+      prof_slots[id].total_cycles += (double)dt;
+   }
+};
+
+static void ProfDumpToFile(void)
+{
+   FILE *fp;
+   int order[PROF_COUNT];
+   int i, j;
+   double frame_cyc;
+
+   if (prof_frames == 0)
+      return;
+   frame_cyc = prof_slots[PROF_THREED].total_cycles;
+   if (frame_cyc <= 0.0)
+      frame_cyc = 1.0;
+
+   for (i = 0; i < PROF_COUNT; i++)
+      order[i] = i;
+   for (i = 0; i < PROF_COUNT - 1; i++)
+   {
+      for (j = i + 1; j < PROF_COUNT; j++)
+      {
+         if (prof_slots[order[j]].total_cycles > prof_slots[order[i]].total_cycles)
+         {
+            int tmp = order[i];
+            order[i] = order[j];
+            order[j] = tmp;
+         }
+      }
+   }
+
+   fp = fopen("PROFILE.TXT", "wt");
+   if (!fp)
+      return;
+   fprintf(fp, "Wolf4GW Profiling Report (Frames: %lu, Avg Cycles/Frame: %.0f)\n",
+           prof_frames, frame_cyc / (double)prof_frames);
+   fprintf(fp, "%-25s %10s %8s %12s %12s %7s\n",
+           "Function", "Calls", "Calls/Fr", "Cyc/Call", "Cyc/Frame", "%Frame");
+   fprintf(fp, "------------------------------------------------------------------------------\n");
+   for (i = 0; i < PROF_COUNT; i++)
+   {
+      int idx = order[i];
+      double c = prof_slots[idx].total_cycles;
+      unsigned long n = prof_slots[idx].calls;
+      double c_per_call = (n > 0) ? (c / (double)n) : 0.0;
+      fprintf(fp, "%-25s %10lu %8.1f %12.1f %12.0f %6.2f%%\n",
+              prof_slots[idx].name, n,
+              (double)n / (double)prof_frames,
+              c_per_call,
+              c / (double)prof_frames,
+              (c * 100.0) / frame_cyc);
+   }
+   fclose(fp);
+}
+
+#define PROF_SCOPE(id) ProfScope _prof_##id(id)
+#else
+#define PROF_SCOPE(id)
+#endif
+
 //#define DEBUGWALLS
 
 /*
@@ -36,7 +176,7 @@ unsigned freelatch = FREESTART;
 
 long    lasttimecount;
 long    frameon;
-boolean fpscounter;
+boolean fpscounter = true;
 
 int         fps_frames=0, fps_time=0, fps=0;
 
@@ -388,6 +528,85 @@ static int col_blend_level = 0;
 static boolean col_dark_room = false;
 static void BuildWallShadeLUT(void);
 static byte Blend50(byte c1, byte c2);
+static byte blend50_lut[256][256];
+static byte blend50_valid[256][32];
+
+#define FAST_BLEND50(c1, c2) \
+   (((c1) == (c2)) ? (c1) : \
+    ((blend50_valid[c1][(c2) >> 3] & (1 << ((c2) & 7))) ? blend50_lut[c1][c2] : Blend50((c1), (c2))))
+
+static signed char fog_lut[1024];
+static int fog_lut_vh = -1;
+static byte sqrt_lut[81][81];
+static long inv_span_lut[512];
+static long z_step_lut[1024];
+static long smooth8_fp[9];
+static long smooth16_fp[17];
+static long smooth32_fp[33];
+static int wh_lut[4096];
+static long wh_lut_hn = -1;
+static boolean fast_luts_built = false;
+
+static void BuildWhLUT(void)
+{
+   long hn_half = heightnumerator >> 1;
+   int i;
+   for(i = 2; i < 4096; i++)
+   {
+      int v = (int)(hn_half / (long)i);
+      wh_lut[i] = (v > 0) ? v : 800;
+   }
+   wh_lut[0] = wh_lut[2];
+   wh_lut[1] = wh_lut[2];
+   wh_lut_hn = heightnumerator;
+}
+
+static void BuildFastMathLUTs(void)
+{
+   int i, j;
+   for(i = 0; i < 81; i++)
+      for(j = 0; j < 81; j++)
+         sqrt_lut[i][j] = (byte)sqrt((double)(i * i + j * j));
+   inv_span_lut[0] = 65536L;
+   for(i = 1; i < 512; i++)
+      inv_span_lut[i] = 65536L / (long)i;
+   z_step_lut[0] = 16777216L;
+   for(i = 1; i < 1024; i++)
+      z_step_lut[i] = 16777216L / (long)i;
+   for(i = 0; i <= 16; i++)
+   {
+      double s = (double)i / 16.0;
+      smooth16_fp[i] = (long)((s * s * (3.0 - 2.0 * s)) * 65536.0);
+   }
+   for(i = 0; i <= 8; i++)
+      smooth8_fp[i] = smooth16_fp[i * 2];
+   for(i = 0; i <= 32; i++)
+   {
+      double s = (double)i / 32.0;
+      smooth32_fp[i] = (long)((s * s * (3.0 - 2.0 * s)) * 65536.0);
+   }
+   BuildWhLUT();
+   fast_luts_built = true;
+}
+
+static void BuildFogLUT(void)
+{
+   int shade_h = ((viewheight >> 1) * 3) / 4;
+   int i;
+   for(i = 0; i < 1024; i++)
+   {
+      if(shade_h <= 0 || i >= shade_h)
+         fog_lut[i] = -1;
+      else
+      {
+         int s = 7 - (i * 8) / shade_h;
+         if(s < 0) s = 0;
+         if(s > 7) s = 7;
+         fog_lut[i] = (signed char)s;
+      }
+   }
+   fog_lut_vh = viewheight;
+}
 
 static boolean IsCellDark(int tx, int ty)
 {
@@ -413,13 +632,13 @@ static byte SampleWallTex(byte *tex, int row, byte *btex, int blevel, byte *slut
       if(c1 != c2)
       {
          if(blevel >= 8)      c1 = c2;
-         else if(blevel == 7) c1 = Blend50(c2, Blend50(c2, Blend50(c1, c2)));
-         else if(blevel == 6) c1 = Blend50(c2, Blend50(c1, c2));
-         else if(blevel == 5) c1 = Blend50(Blend50(c1, c2), Blend50(c2, Blend50(c1, c2)));
-         else if(blevel == 4) c1 = Blend50(c1, c2);
-         else if(blevel == 2) c1 = Blend50(c1, Blend50(c1, c2));
-         else if(blevel == 1) c1 = Blend50(c1, Blend50(c1, Blend50(c1, c2)));
-         else                 c1 = Blend50(Blend50(c1, c2), Blend50(c1, Blend50(c1, c2)));
+         else if(blevel == 7) c1 = FAST_BLEND50(c2, FAST_BLEND50(c2, FAST_BLEND50(c1, c2)));
+         else if(blevel == 6) c1 = FAST_BLEND50(c2, FAST_BLEND50(c1, c2));
+         else if(blevel == 5) c1 = FAST_BLEND50(FAST_BLEND50(c1, c2), FAST_BLEND50(c2, FAST_BLEND50(c1, c2)));
+         else if(blevel == 4) c1 = FAST_BLEND50(c1, c2);
+         else if(blevel == 2) c1 = FAST_BLEND50(c1, FAST_BLEND50(c1, c2));
+         else if(blevel == 1) c1 = FAST_BLEND50(c1, FAST_BLEND50(c1, FAST_BLEND50(c1, c2)));
+         else                 c1 = FAST_BLEND50(FAST_BLEND50(c1, c2), FAST_BLEND50(c1, FAST_BLEND50(c1, c2)));
       }
    }
    if(slut)
@@ -431,27 +650,27 @@ static byte SampleWallTex(byte *tex, int row, byte *btex, int blevel, byte *slut
 
 static int CalcFogShadeLevel(int wh)
 {
-   int shade_h, dy_eq, s;
+   int dy_eq;
+   PROF_SCOPE(PROF_FOG_SHADE);
    if(!opt_planes)
       return -1;
-   shade_h = ((viewheight >> 1) * 3) / 4;
+   if(fog_lut_vh != viewheight)
+      BuildFogLUT();
    dy_eq = wh >> 3;
-   if(shade_h <= 0 || dy_eq >= shade_h)
-      return -1;
-   s = 7 - (dy_eq * 8) / shade_h;
-   if(s < 0) s = 0;
-   if(s > 7) s = 7;
-   return s;
+   if(dy_eq < 0) dy_eq = 0;
+   if(dy_eq >= 1024) return -1;
+   return (int)fog_lut[dy_eq];
 }
 
 static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int yclip_top, int yclip_bot)
 {
    int y1, y2, y_cur, y_start;
-   int ywcount, z_tex;
-   int eff_shade, fog_s;
+   int eff_shade, fog_s, prev_z;
+   long z_step, z_fp;
    byte col;
    byte *vmem;
    byte *slut = NULL;
+   PROF_SCOPE(PROF_DRAW_SLICE);
 
    if(ztop <= zbot || yclip_top > yclip_bot)
       return;
@@ -476,7 +695,9 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
       if(!wall_shade_built)
          BuildWallShadeLUT();
       if(eff_shade >= 0)
-         slut = wall_shade_lut[eff_shade];
+         slut = col_dark_room ? dark_wall_shade_lut[eff_shade] : wall_shade_lut[eff_shade];
+      else
+         slut = half_bright_lut;
    }
 
    y1 = viewheight / 2 - (int)(((long)(ztop - cur_viewz) * (long)wallh) / 256L);
@@ -487,39 +708,58 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
 
    y_cur = y2;
    y_start = (y1 < yclip_top) ? yclip_top : y1;
-   ywcount = wallh;
-   z_tex = zbot;
+   if(!fast_luts_built)
+      BuildFastMathLUTs();
+   z_step = (wallh < 1024) ? z_step_lut[wallh] : (16777216L / (long)wallh);
+   z_fp = (long)zbot << 16;
 
-   while(y_cur > yclip_bot)
+   if(y_cur > yclip_bot)
    {
-      ywcount -= 256;
-      while(ywcount <= 0)
-      {
-         ywcount += wallh;
-         z_tex++;
-      }
-      y_cur--;
+      z_fp += (long)(y_cur - yclip_bot) * z_step;
+      y_cur = yclip_bot;
    }
 
-   VGAMAPMASK(1 << (x & 3));
    vmem = vbuf + y_cur * 80 + (x >> 2);
-   col = SampleWallTex(tex, WallTexRow(z_tex, ztop), col_blend_tex, col_blend_level, slut, col_dark_room);
+   prev_z = -1;
+   col = 0;
 
-   while(y_cur >= y_start)
+   if(!col_blend_tex || col_blend_level <= 0)
    {
-      *vmem = col;
-      vmem -= 80;
-      y_cur--;
-      ywcount -= 256;
-      if(ywcount <= 0)
+      while(y_cur >= y_start)
       {
-         do
+         int z_tex = (int)(z_fp >> 16);
+         if(z_tex != prev_z)
          {
-            ywcount += wallh;
-            z_tex++;
+            int row = (~z_tex) & 63;
+            prev_z = z_tex;
+            if(ztop > 64)
+            {
+               if(z_tex == 63 && row == 0) row = 1;
+               else if(z_tex == 64 && row == 63) row = 62;
+            }
+            col = tex[row];
+            if(slut) col = slut[col];
          }
-         while(ywcount <= 0);
-         col = SampleWallTex(tex, WallTexRow(z_tex, ztop), col_blend_tex, col_blend_level, slut, col_dark_room);
+         *vmem = col;
+         vmem -= 80;
+         y_cur--;
+         z_fp += z_step;
+      }
+   }
+   else
+   {
+      while(y_cur >= y_start)
+      {
+         int z_tex = (int)(z_fp >> 16);
+         if(z_tex != prev_z)
+         {
+            prev_z = z_tex;
+            col = SampleWallTex(tex, WallTexRow(z_tex, ztop), col_blend_tex, col_blend_level, slut, false);
+         }
+         *vmem = col;
+         vmem -= 80;
+         y_cur--;
+         z_fp += z_step;
       }
    }
 }
@@ -529,9 +769,12 @@ static int PickArchTextureHoriz(int nx, int ny);
 
 static void DrawVaultSpan(int y_target, int wpic, int v0, int v1, int z0, int z1, boolean vault_dark, int fog_s)
 {
-   int span, idx, y_end;
+   int span, y_end;
+   long inv_s, z_fp, z_step, v_fp, v_step;
    byte *vmem;
+   byte *tex_base;
    byte *slut = NULL;
+   PROF_SCOPE(PROF_VAULT_SPAN);
 
    if(y_target <= col_ytop || col_ytop > col_ybot)
       return;
@@ -548,19 +791,28 @@ static void DrawVaultSpan(int y_target, int wpic, int v0, int v1, int z0, int z1
       slut = vault_dark ? dark_wall_shade_lut[fog_s] : wall_shade_lut[fog_s];
    }
 
+   if(!fast_luts_built)
+      BuildFastMathLUTs();
+
    span = y_target - col_ytop;
-   idx = 0;
+   inv_s = (span < 512) ? inv_span_lut[span] : (65536L / (long)span);
+   z_step = (long)(z1 - z0) * inv_s;
+   v_step = (long)(v1 - v0) * inv_s;
+   z_fp = ((long)z0 << 16) + 0x8000L;
+   v_fp = ((long)v0 << 16) + 0x8000L;
+   tex_base = Pages + (wpic << 12);
+
    y_end = (y_target - 1 < col_ybot) ? (y_target - 1) : col_ybot;
    vmem = vbuf + col_ytop * 80 + (pixx >> 2);
    while(col_ytop <= y_end)
    {
-      int z_interp = z0 + ((z1 - z0) * idx) / span;
-      int v_interp = v0 + ((v1 - v0) * idx) / span;
+      int z_interp = (int)(z_fp >> 16);
+      int v_interp = (int)(v_fp >> 16);
       int vrow = WallTexRow(z_interp, cur_ceilz);
       byte pcol;
       if(vrow < 3) vrow = 3;
       else if(vrow > 60) vrow = 60;
-      pcol = (Pages + (wpic << 12) + ((v_interp & 63) << 6))[vrow];
+      pcol = (tex_base + ((v_interp & 63) << 6))[vrow];
       if(slut)
          pcol = slut[pcol];
       else if(vault_dark)
@@ -568,7 +820,8 @@ static void DrawVaultSpan(int y_target, int wpic, int v0, int v1, int z0, int z1
       *vmem = pcol;
       vmem += 80;
       col_ytop++;
-      idx++;
+      z_fp += z_step;
+      v_fp += v_step;
    }
 }
 
@@ -651,9 +904,17 @@ static int VaultDistToDiagCorner(int tx, int ty, int ux_raw, int uy_raw, int dia
       (tilefillet[nx][ny] & opp_corner))
    {
       if(dx - dy > 16)
-         d = (int)sqrt((double)(dx * dx + (dy + 16) * (dy + 16)));
+      {
+         int ax = (dx < 0) ? -dx : dx, ay = dy + 16;
+         if(ay < 0) ay = -ay;
+         d = (ax < 81 && ay < 81) ? sqrt_lut[ax][ay] : (int)sqrt((double)(dx * dx + (dy + 16) * (dy + 16)));
+      }
       else if(dy - dx > 16)
-         d = (int)sqrt((double)((dx + 16) * (dx + 16) + dy * dy));
+      {
+         int ax = dx + 16, ay = (dy < 0) ? -dy : dy;
+         if(ax < 0) ax = -ax;
+         d = (ax < 81 && ay < 81) ? sqrt_lut[ax][ay] : (int)sqrt((double)((dx + 16) * (dx + 16) + dy * dy));
+      }
       else
          d = ((dx + dy + 16) * 181) >> 8;
       *out_vtex = (32 + dx - dy) & 63;
@@ -663,7 +924,10 @@ static int VaultDistToDiagCorner(int tx, int ty, int ux_raw, int uy_raw, int dia
       if(opt_vault == 2)
          d = (dx > dy) ? dx : dy;
       else
-         d = (int)sqrt((double)(dx * dx + dy * dy));
+      {
+         int ax = (dx < 0) ? -dx : dx, ay = (dy < 0) ? -dy : dy;
+         d = (ax < 81 && ay < 81) ? sqrt_lut[ax][ay] : (int)sqrt((double)(dx * dx + dy * dy));
+      }
       *out_vtex = (dx > dy) ? dy : dx;
    }
 
@@ -735,73 +999,189 @@ static int VaultFilletDist(int tx, int ty, int ux_raw, int uy_raw)
       return 64;
    dx = cx - ux_raw;
    dy = cy - uy_raw;
-   dist = R - (int)sqrt((double)(dx * dx + dy * dy));
+   {
+      int ax = (dx < 0) ? -dx : dx, ay = (dy < 0) ? -dy : dy;
+      dist = R - ((ax < 81 && ay < 81) ? (int)sqrt_lut[ax][ay] : (int)sqrt((double)(dx * dx + dy * dy)));
+   }
    return (dist < 0) ? 0 : dist;
+}
+
+static byte vault_mask_cache[MAPSIZE][MAPSIZE];
+static byte vault_flags_cache[MAPSIZE][MAPSIZE];
+static short vault_wpic_cache[MAPSIZE][MAPSIZE][8];
+static byte vault_dark_cache[MAPSIZE][MAPSIZE];
+static int vault_cache_map = -1;
+static boolean vault_cache_edge = false;
+static boolean vault_cache_light = false;
+
+static void BuildVaultTileCache(void)
+{
+   int tx, ty;
+   for(tx = 0; tx < mapwidth; tx++)
+   {
+      for(ty = 0; ty < mapheight; ty++)
+      {
+         byte mask = 0;
+         byte vflags = 0;
+         boolean raw_w, raw_e, raw_n, raw_s;
+         boolean w_sol, e_sol, n_sol, s_sol;
+         boolean nw_sol, ne_sol, sw_sol, se_sol;
+
+         vault_dark_cache[tx][ty] = IsCellDark(tx, ty) ? 1 : 0;
+         if(tilemap[tx][ty] != 0 || tileheight[tx][ty].ceilz < TILE_UNIT_HEIGHT * 2 ||
+            (opt_edge_control && tileheight[tx][ty].special == CELL_QUARTERCOL))
+         {
+            vault_mask_cache[tx][ty] = 0;
+            vault_flags_cache[tx][ty] = 0;
+            continue;
+         }
+
+         if(opt_edge_control)
+         {
+            byte sp = tileheight[tx][ty].special;
+            int dx_n, dy_n;
+            if(tilefillet[tx][ty] != 0 && (sp == CELL_FILL90 || sp == CELL_FULL90))
+               vflags |= 0x01;
+            for(dx_n = -1; dx_n <= 1 && !(vflags & 0x02); dx_n++)
+            {
+               for(dy_n = -1; dy_n <= 1; dy_n++)
+               {
+                  int nbx = tx + dx_n, nby = ty + dy_n;
+                  if((dx_n || dy_n) && nbx >= 0 && nbx < mapwidth && nby >= 0 && nby < mapheight &&
+                     tileheight[nbx][nby].special == CELL_BEVEL90)
+                  {
+                     vflags |= 0x02;
+                     break;
+                  }
+               }
+            }
+         }
+         vault_flags_cache[tx][ty] = vflags;
+
+         raw_w = IsVaultSolid(tx - 1, ty);
+         raw_e = IsVaultSolid(tx + 1, ty);
+         raw_n = IsVaultSolid(tx, ty - 1);
+         raw_s = IsVaultSolid(tx, ty + 1);
+         w_sol = raw_w && !IsWallBetweenQuarterCols(tx, ty, 0);
+         e_sol = raw_e && !IsWallBetweenQuarterCols(tx, ty, 1);
+         n_sol = raw_n && !IsWallBetweenQuarterCols(tx, ty, 2);
+         s_sol = raw_s && !IsWallBetweenQuarterCols(tx, ty, 3);
+         nw_sol = (!raw_w && !raw_n && IsVaultSolid(tx - 1, ty - 1));
+         ne_sol = (!raw_e && !raw_n && IsVaultSolid(tx + 1, ty - 1));
+         sw_sol = (!raw_w && !raw_s && IsVaultSolid(tx - 1, ty + 1));
+         se_sol = (!raw_e && !raw_s && IsVaultSolid(tx + 1, ty + 1));
+
+         if(w_sol)  { mask |= 0x01; vault_wpic_cache[tx][ty][0] = (tilemap[tx - 1][ty] != 0 && !(tilemap[tx - 1][ty] & 0x80)) ? vertwall[tilemap[tx - 1][ty] & 63] : PickArchTextureVert(tx - 1, ty); }
+         if(e_sol)  { mask |= 0x02; vault_wpic_cache[tx][ty][1] = (tilemap[tx + 1][ty] != 0 && !(tilemap[tx + 1][ty] & 0x80)) ? vertwall[tilemap[tx + 1][ty] & 63] : PickArchTextureVert(tx + 1, ty); }
+         if(n_sol)  { mask |= 0x04; vault_wpic_cache[tx][ty][2] = (tilemap[tx][ty - 1] != 0 && !(tilemap[tx][ty - 1] & 0x80)) ? horizwall[tilemap[tx][ty - 1] & 63] : PickArchTextureHoriz(tx, ty - 1); }
+         if(s_sol)  { mask |= 0x08; vault_wpic_cache[tx][ty][3] = (tilemap[tx][ty + 1] != 0 && !(tilemap[tx][ty + 1] & 0x80)) ? horizwall[tilemap[tx][ty + 1] & 63] : PickArchTextureHoriz(tx, ty + 1); }
+         if(nw_sol) { mask |= 0x10; vault_wpic_cache[tx][ty][4] = (tilemap[tx - 1][ty - 1] != 0 && !(tilemap[tx - 1][ty - 1] & 0x80)) ? vertwall[tilemap[tx - 1][ty - 1] & 63] : PickArchTextureVert(tx - 1, ty - 1); }
+         if(ne_sol) { mask |= 0x20; vault_wpic_cache[tx][ty][5] = (tilemap[tx + 1][ty - 1] != 0 && !(tilemap[tx + 1][ty - 1] & 0x80)) ? vertwall[tilemap[tx + 1][ty - 1] & 63] : PickArchTextureVert(tx + 1, ty - 1); }
+         if(sw_sol) { mask |= 0x40; vault_wpic_cache[tx][ty][6] = (tilemap[tx - 1][ty + 1] != 0 && !(tilemap[tx - 1][ty + 1] & 0x80)) ? vertwall[tilemap[tx - 1][ty + 1] & 63] : PickArchTextureVert(tx - 1, ty + 1); }
+         if(se_sol) { mask |= 0x80; vault_wpic_cache[tx][ty][7] = (tilemap[tx + 1][ty + 1] != 0 && !(tilemap[tx + 1][ty + 1] & 0x80)) ? vertwall[tilemap[tx + 1][ty + 1] & 63] : PickArchTextureVert(tx + 1, ty + 1); }
+         vault_mask_cache[tx][ty] = mask;
+      }
+   }
+   vault_cache_map = gamestate.episode * 10 + mapon;
+   vault_cache_edge = opt_edge_control;
+   vault_cache_light = opt_room_light;
 }
 
 static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
 {
+   byte mask;
    boolean w_sol, e_sol, n_sol, s_sol;
-   boolean raw_w, raw_e, raw_n, raw_s;
    boolean nw_sol, ne_sol, sw_sol, se_sol;
-   int steps = 24;
+   int steps = 16;
    int k;
    long dx, dy;
    boolean vault_dark;
+   byte vflags;
    int prev_z_v, prev_v_tex, prev_d;
    boolean have_prev_y = false;
+   const long *t_lut;
 
-   int wpic_w = -1, wpic_e = -1, wpic_n = -1, wpic_s = -1;
-   int wpic_nw = -1, wpic_ne = -1, wpic_sw = -1, wpic_se = -1;
+   short *wpic_arr;
+   int wpic_w, wpic_e, wpic_n, wpic_s;
+   int wpic_nw, wpic_ne, wpic_sw, wpic_se;
+   PROF_SCOPE(PROF_ROOM_VAULT);
 
    if(!opt_vault)
       return;
    if(tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return;
-   if(opt_edge_control && tileheight[tx][ty].special == CELL_QUARTERCOL)
-      return;
-   if(col_ytop > col_ybot)
-      return;
+   if(!fast_luts_built)
+      BuildFastMathLUTs();
+   else if(wh_lut_hn != heightnumerator)
+      BuildWhLUT();
+   if(vault_cache_map != gamestate.episode * 10 + mapon ||
+      vault_cache_edge != opt_edge_control ||
+      vault_cache_light != opt_room_light)
+      BuildVaultTileCache();
 
-   raw_w = IsVaultSolid(tx - 1, ty);
-   raw_e = IsVaultSolid(tx + 1, ty);
-   raw_n = IsVaultSolid(tx, ty - 1);
-   raw_s = IsVaultSolid(tx, ty + 1);
-   w_sol = raw_w && !IsWallBetweenQuarterCols(tx, ty, 0);
-   e_sol = raw_e && !IsWallBetweenQuarterCols(tx, ty, 1);
-   n_sol = raw_n && !IsWallBetweenQuarterCols(tx, ty, 2);
-   s_sol = raw_s && !IsWallBetweenQuarterCols(tx, ty, 3);
-   nw_sol = (!raw_w && !raw_n && IsVaultSolid(tx - 1, ty - 1));
-   ne_sol = (!raw_e && !raw_n && IsVaultSolid(tx + 1, ty - 1));
-   sw_sol = (!raw_w && !raw_s && IsVaultSolid(tx - 1, ty + 1));
-   se_sol = (!raw_e && !raw_s && IsVaultSolid(tx + 1, ty + 1));
-
-   if(!w_sol && !e_sol && !n_sol && !s_sol && !nw_sol && !ne_sol && !sw_sol && !se_sol)
+   mask = vault_mask_cache[tx][ty];
+   if(!mask)
+      return;
+   if(col_ytop > col_ybot || cur_ceilz < TILE_UNIT_HEIGHT * 2)
       return;
 
-   if(w_sol) wpic_w = (tilemap[tx - 1][ty] != 0 && !(tilemap[tx - 1][ty] & 0x80)) ? vertwall[tilemap[tx - 1][ty] & 63] : PickArchTextureVert(tx - 1, ty);
-   if(e_sol) wpic_e = (tilemap[tx + 1][ty] != 0 && !(tilemap[tx + 1][ty] & 0x80)) ? vertwall[tilemap[tx + 1][ty] & 63] : PickArchTextureVert(tx + 1, ty);
-   if(n_sol) wpic_n = (tilemap[tx][ty - 1] != 0 && !(tilemap[tx][ty - 1] & 0x80)) ? horizwall[tilemap[tx][ty - 1] & 63] : PickArchTextureHoriz(tx, ty - 1);
-   if(s_sol) wpic_s = (tilemap[tx][ty + 1] != 0 && !(tilemap[tx][ty + 1] & 0x80)) ? horizwall[tilemap[tx][ty + 1] & 63] : PickArchTextureHoriz(tx, ty + 1);
-   if(nw_sol) wpic_nw = (tilemap[tx - 1][ty - 1] != 0 && !(tilemap[tx - 1][ty - 1] & 0x80)) ? vertwall[tilemap[tx - 1][ty - 1] & 63] : PickArchTextureVert(tx - 1, ty - 1);
-   if(ne_sol) wpic_ne = (tilemap[tx + 1][ty - 1] != 0 && !(tilemap[tx + 1][ty - 1] & 0x80)) ? vertwall[tilemap[tx + 1][ty - 1] & 63] : PickArchTextureVert(tx + 1, ty - 1);
-   if(sw_sol) wpic_sw = (tilemap[tx - 1][ty + 1] != 0 && !(tilemap[tx - 1][ty + 1] & 0x80)) ? vertwall[tilemap[tx - 1][ty + 1] & 63] : PickArchTextureVert(tx - 1, ty + 1);
-   if(se_sol) wpic_se = (tilemap[tx + 1][ty + 1] != 0 && !(tilemap[tx + 1][ty + 1] & 0x80)) ? vertwall[tilemap[tx + 1][ty + 1] & 63] : PickArchTextureVert(tx + 1, ty + 1);
+   vflags = vault_flags_cache[tx][ty];
+   w_sol  = (mask & 0x01) != 0;
+   e_sol  = (mask & 0x02) != 0;
+   n_sol  = (mask & 0x04) != 0;
+   s_sol  = (mask & 0x08) != 0;
+   nw_sol = (mask & 0x10) != 0;
+   ne_sol = (mask & 0x20) != 0;
+   sw_sol = (mask & 0x40) != 0;
+   se_sol = (mask & 0x80) != 0;
 
-   vault_dark = IsCellDark(tx, ty);
+   wpic_arr = vault_wpic_cache[tx][ty];
+   wpic_w = wpic_arr[0]; wpic_e = wpic_arr[1]; wpic_n = wpic_arr[2]; wpic_s = wpic_arr[3];
+   wpic_nw = wpic_arr[4]; wpic_ne = wpic_arr[5]; wpic_sw = wpic_arr[6]; wpic_se = wpic_arr[7];
+
+   vault_dark = vault_dark_cache[tx][ty] != 0;
    if(vault_dark && !wall_shade_built)
       BuildWallShadeLUT();
 
    dx = x1 - x0;
    dy = y1 - y0;
-   VGAMAPMASK(1 << (pixx & 3));
 
    {
       int ux0_raw = (int)((x0 - ((long)tx << TILESHIFT)) >> 10);
       int uy0_raw = (int)((y0 - ((long)ty << TILESHIFT)) >> 10);
+      int ux1_raw = (int)((x1 - ((long)tx << TILESHIFT)) >> 10);
+      int uy1_raw = (int)((y1 - ((long)ty << TILESHIFT)) >> 10);
       int ux0 = ux0_raw, uy0 = uy0_raw;
       int d0 = 64, vt0, wpic0 = -1;
       long dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
+
+      if(!vflags)
+      {
+         boolean need_w = (ux0_raw < 32 || ux1_raw < 32);
+         boolean need_e = (ux0_raw > 31 || ux1_raw > 31);
+         boolean need_n = (uy0_raw < 32 || uy1_raw < 32);
+         boolean need_s = (uy0_raw > 31 || uy1_raw > 31);
+         if(!( (w_sol && need_w) || (e_sol && need_e) || (n_sol && need_n) || (s_sol && need_s) ||
+               (nw_sol && need_w && need_n) || (ne_sol && need_e && need_n) ||
+               (sw_sol && need_w && need_s) || (se_sol && need_e && need_s) ))
+         {
+            long dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
+            if(dist1 >= 1024)
+            {
+               unsigned long d9_1 = (unsigned long)(dist1 >> 9);
+               int wh1 = (d9_1 < 4096UL) ? wh_lut[d9_1] : (int)((heightnumerator >> 1) / (long)d9_1);
+               int y1_scr;
+               if(wh1 <= 0) wh1 = 800;
+               y1_scr = viewheight / 2 - (int)(((long)(cur_ceilz - cur_viewz) * (long)wh1) / 256L);
+               if(y1_scr > col_ytop)
+                  col_ytop = (y1_scr <= col_ybot + 1) ? y1_scr : col_ybot + 1;
+            }
+            return;
+         }
+      }
+
+      steps = (dist0 > 131072L) ? 8 : 16;
+      t_lut = (steps == 8) ? smooth8_fp : smooth16_fp;
       if(ux0 < 0) ux0 = 0; if(ux0 > 63) ux0 = 63;
       if(uy0 < 0) uy0 = 0; if(uy0 > 63) uy0 = 63;
       vt0 = ux0;
@@ -813,13 +1193,14 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       if(ne_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux0_raw, uy0_raw, 1, &dv); if(dd < d0) { d0 = dd; wpic0 = wpic_ne; vt0 = dv; } }
       if(sw_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux0_raw, uy0_raw, 2, &dv); if(dd < d0) { d0 = dd; wpic0 = wpic_sw; vt0 = dv; } }
       if(se_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux0_raw, uy0_raw, 3, &dv); if(dd < d0) { d0 = dd; wpic0 = wpic_se; vt0 = dv; } }
-      { int df = VaultFilletDist(tx, ty, ux0_raw, uy0_raw); if(df < d0) d0 = df; }
+      if(vflags & 0x01) { int df = VaultFilletDist(tx, ty, ux0_raw, uy0_raw); if(df < d0) d0 = df; }
       prev_d = d0;
       prev_v_tex = vt0;
       prev_z_v = (d0 < 32) ? (cur_ceilz - 32 + VaultHeightOffset(d0)) : cur_ceilz;
       if(dist0 >= 1024)
       {
-         int wh0 = (int)((heightnumerator >> 1) / (dist0 >> 9));
+         unsigned long d9 = (unsigned long)(dist0 >> 9);
+         int wh0 = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
          int y0_scr;
          if(wh0 <= 0) wh0 = 800;
          y0_scr = viewheight / 2 - (int)(((long)(prev_z_v - cur_viewz) * (long)wh0) / 256L);
@@ -838,17 +1219,18 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
 
    for(k = 1; k <= steps; k++)
    {
-      double s = (double)k / (double)steps;
-      double t = s * s * (3.0 - 2.0 * s);
-      long px = x0 + (long)(dx * t);
-      long py = y0 + (long)(dy * t);
+      long t_fp = t_lut[k];
+      long px = x0 + FixedMul(dx, t_fp);
+      long py = y0 + FixedMul(dy, t_fp);
       long dist = FixedMul(px - viewx, viewcos) - FixedMul(py - viewy, viewsin);
+      unsigned long d9;
       int wh, ux_raw, uy_raw, ux, uy, d_min, v_tex, wpic, z_v, y_v;
 
       if(dist < 1024)
          continue;
 
-      wh = (int)((heightnumerator >> 1) / (dist >> 9));
+      d9 = (unsigned long)(dist >> 9);
+      wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
       if(wh <= 0) wh = 800;
 
       ux_raw = (int)((px - ((long)tx << TILESHIFT)) >> 10);
@@ -860,15 +1242,57 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       wpic = -1;
       v_tex = ux;
 
-      if(w_sol)  { int dw = VaultDistToNeighbor(tx, ty, ux_raw, uy_raw, 0); if(dw < d_min) { d_min = dw; wpic = wpic_w; v_tex = 63 - uy; } }
-      if(e_sol)  { int de = VaultDistToNeighbor(tx, ty, ux_raw, uy_raw, 1); if(de < d_min) { d_min = de; wpic = wpic_e; v_tex = uy; } }
-      if(n_sol)  { int dn = VaultDistToNeighbor(tx, ty, ux_raw, uy_raw, 2); if(dn < d_min) { d_min = dn; wpic = wpic_n; v_tex = ux; } }
-      if(s_sol)  { int ds = VaultDistToNeighbor(tx, ty, ux_raw, uy_raw, 3); if(ds < d_min) { d_min = ds; wpic = wpic_s; v_tex = 63 - ux; } }
-      if(nw_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 0, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_nw; v_tex = dv; } }
-      if(ne_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 1, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_ne; v_tex = dv; } }
-      if(sw_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 2, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_sw; v_tex = dv; } }
-      if(se_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 3, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_se; v_tex = dv; } }
-      { int df = VaultFilletDist(tx, ty, ux_raw, uy_raw); if(df < d_min) d_min = df; }
+      if(!vflags)
+      {
+         if(w_sol) { int dw = (ux_raw < 0) ? 0 : ux_raw; if(dw < d_min) { d_min = dw; wpic = wpic_w; v_tex = 63 - uy; } }
+         if(e_sol) { int de = 63 - ux_raw; if(de < 0) de = 0; if(de < d_min) { d_min = de; wpic = wpic_e; v_tex = uy; } }
+         if(n_sol) { int dn = (uy_raw < 0) ? 0 : uy_raw; if(dn < d_min) { d_min = dn; wpic = wpic_n; v_tex = ux; } }
+         if(s_sol) { int ds = 63 - uy_raw; if(ds < 0) ds = 0; if(ds < d_min) { d_min = ds; wpic = wpic_s; v_tex = 63 - ux; } }
+         if(mask & 0xF0)
+         {
+            boolean use_lin = (opt_vault == 2);
+            if(nw_sol)
+            {
+               int cdx = ux_raw, cdy = uy_raw;
+               int dd = use_lin ? ((cdx > cdy) ? cdx : cdy) : (((cdx < 0 ? -cdx : cdx) < 81 && (cdy < 0 ? -cdy : cdy) < 81) ? (int)sqrt_lut[cdx < 0 ? -cdx : cdx][cdy < 0 ? -cdy : cdy] : (int)sqrt((double)(cdx * cdx + cdy * cdy)));
+               if(dd < 0) dd = 0;
+               if(dd < d_min) { d_min = dd; wpic = wpic_nw; v_tex = (cdx > cdy) ? cdy : cdx; }
+            }
+            if(ne_sol)
+            {
+               int cdx = 63 - ux_raw, cdy = uy_raw;
+               int dd = use_lin ? ((cdx > cdy) ? cdx : cdy) : (((cdx < 0 ? -cdx : cdx) < 81 && (cdy < 0 ? -cdy : cdy) < 81) ? (int)sqrt_lut[cdx < 0 ? -cdx : cdx][cdy < 0 ? -cdy : cdy] : (int)sqrt((double)(cdx * cdx + cdy * cdy)));
+               if(dd < 0) dd = 0;
+               if(dd < d_min) { d_min = dd; wpic = wpic_ne; v_tex = (cdx > cdy) ? cdy : cdx; }
+            }
+            if(sw_sol)
+            {
+               int cdx = ux_raw, cdy = 63 - uy_raw;
+               int dd = use_lin ? ((cdx > cdy) ? cdx : cdy) : (((cdx < 0 ? -cdx : cdx) < 81 && (cdy < 0 ? -cdy : cdy) < 81) ? (int)sqrt_lut[cdx < 0 ? -cdx : cdx][cdy < 0 ? -cdy : cdy] : (int)sqrt((double)(cdx * cdx + cdy * cdy)));
+               if(dd < 0) dd = 0;
+               if(dd < d_min) { d_min = dd; wpic = wpic_sw; v_tex = (cdx > cdy) ? cdy : cdx; }
+            }
+            if(se_sol)
+            {
+               int cdx = 63 - ux_raw, cdy = 63 - uy_raw;
+               int dd = use_lin ? ((cdx > cdy) ? cdx : cdy) : (((cdx < 0 ? -cdx : cdx) < 81 && (cdy < 0 ? -cdy : cdy) < 81) ? (int)sqrt_lut[cdx < 0 ? -cdx : cdx][cdy < 0 ? -cdy : cdy] : (int)sqrt((double)(cdx * cdx + cdy * cdy)));
+               if(dd < 0) dd = 0;
+               if(dd < d_min) { d_min = dd; wpic = wpic_se; v_tex = (cdx > cdy) ? cdy : cdx; }
+            }
+         }
+      }
+      else
+      {
+         if(w_sol)  { int dw = VaultDistToNeighbor(tx, ty, ux_raw, uy_raw, 0); if(dw < d_min) { d_min = dw; wpic = wpic_w; v_tex = 63 - uy; } }
+         if(e_sol)  { int de = VaultDistToNeighbor(tx, ty, ux_raw, uy_raw, 1); if(de < d_min) { d_min = de; wpic = wpic_e; v_tex = uy; } }
+         if(n_sol)  { int dn = VaultDistToNeighbor(tx, ty, ux_raw, uy_raw, 2); if(dn < d_min) { d_min = dn; wpic = wpic_n; v_tex = ux; } }
+         if(s_sol)  { int ds = VaultDistToNeighbor(tx, ty, ux_raw, uy_raw, 3); if(ds < d_min) { d_min = ds; wpic = wpic_s; v_tex = 63 - ux; } }
+         if(nw_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 0, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_nw; v_tex = dv; } }
+         if(ne_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 1, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_ne; v_tex = dv; } }
+         if(sw_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 2, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_sw; v_tex = dv; } }
+         if(se_sol) { int dv, dd = VaultDistToDiagCorner(tx, ty, ux_raw, uy_raw, 3, &dv); if(dd < d_min) { d_min = dd; wpic = wpic_se; v_tex = dv; } }
+         if(vflags & 0x01) { int df = VaultFilletDist(tx, ty, ux_raw, uy_raw); if(df < d_min) d_min = df; }
+      }
 
       z_v = (d_min < 32) ? (cur_ceilz - 32 + VaultHeightOffset(d_min)) : cur_ceilz;
       y_v = viewheight / 2 - (int)(((long)(z_v - cur_viewz) * (long)wh) / 256L);
@@ -958,6 +1382,7 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
    int steps = 24;
    int k;
    long dx, dy;
+   PROF_SCOPE(PROF_ARCH_VAULT);
 
    if(!opt_arc || !opt_high_ceil)
       return;
@@ -995,33 +1420,39 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
 
    dx = x1 - x0;
    dy = y1 - y0;
-   VGAMAPMASK(1 << (pixx & 3));
 
    {
       boolean vault_dark = IsCellDark(tx, ty);
+      long dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
+      const long *t_lut;
+      int prev_z_v, prev_v_tex, prev_u;
       if(vault_dark && !wall_shade_built)
          BuildWallShadeLUT();
-      int prev_z_v = cur_ceilz;
-      int prev_v_tex = (ns_corridor ? (int)((y0 >> 10) & 63) : (int)((x0 >> 10) & 63));
-      int prev_u = (ns_corridor ? (int)((x0 >> 10) & 63) : (int)((y0 >> 10) & 63));
+      prev_v_tex = (ns_corridor ? (int)((y0 >> 10) & 63) : (int)((x0 >> 10) & 63));
+      prev_u = (ns_corridor ? (int)((x0 >> 10) & 63) : (int)((y0 >> 10) & 63));
       prev_z_v = cur_ceilz + arch_offset[prev_u];
 
-      steps = 32;
+      steps = (dist0 > 131072L) ? 8 : 16;
+      t_lut = (steps == 8) ? smooth8_fp : smooth16_fp;
+      if(!fast_luts_built)
+         BuildFastMathLUTs();
+      else if(wh_lut_hn != heightnumerator)
+         BuildWhLUT();
       for(k = 1; k <= steps; k++)
       {
-         // Smoothstep 3s^2 - 2s^3 packs samples densely near s=0 and s=1 (steep arch edges)
-         double s = (double)k / (double)steps;
-         double t = s * s * (3.0 - 2.0 * s);
-         long px = x0 + (long)(dx * t);
-         long py = y0 + (long)(dy * t);
+         long t_fp = t_lut[k];
+         long px = x0 + FixedMul(dx, t_fp);
+         long py = y0 + FixedMul(dy, t_fp);
          long dist = FixedMul(px - viewx, viewcos) - FixedMul(py - viewy, viewsin);
+         unsigned long d9;
          int wh, u, v_tex, z_v, y_v, y_end, wpic;
          byte *vmem;
 
          if(dist < 1024)
             continue;
 
-         wh = (int)((heightnumerator >> 1) / (dist >> 9));
+         d9 = (unsigned long)(dist >> 9);
+         wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
          if(wh <= 0) wh = 800;
 
          if(ns_corridor)
@@ -1041,7 +1472,11 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
          if(y_v > col_ytop)
          {
             int span = y_v - col_ytop;
-            int idx = 0;
+            long inv_s = (span < 512) ? inv_span_lut[span] : (65536L / (long)span);
+            long z_step = (long)(z_v - prev_z_v) * inv_s;
+            long v_step = (long)(v_tex - prev_v_tex) * inv_s;
+            long z_fp = ((long)prev_z_v << 16) + 0x8000L;
+            long v_fp = ((long)prev_v_tex << 16) + 0x8000L;
             int fog_s = CalcFogShadeLevel(wh);
             byte *slut = NULL;
             if(fog_s >= 0)
@@ -1053,21 +1488,25 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
             wpic = (u < 32) ? wallpic_a : wallpic_b;
             y_end = (y_v - 1 < col_ybot) ? (y_v - 1) : col_ybot;
             vmem = vbuf + col_ytop * 80 + (pixx >> 2);
-            while(col_ytop <= y_end)
             {
-               int z_interp = prev_z_v + ((z_v - prev_z_v) * idx) / span;
-               int v_interp = prev_v_tex + ((v_tex - prev_v_tex) * idx) / span;
-               int v_col = ((ns_corridor && u < 32) || (!ns_corridor && u >= 32))
-                           ? (63 - (v_interp & 63)) : (v_interp & 63);
-               byte pcol = (Pages + (wpic << 12) + (v_col << 6))[WallTexRow(z_interp, TILE_UNIT_HEIGHT * 2)];
-               if(slut)
-                  pcol = slut[pcol];
-               else if(vault_dark)
-                  pcol = half_bright_lut[pcol];
-               *vmem = pcol;
-               vmem += 80;
-               col_ytop++;
-               idx++;
+               byte *tex_base = Pages + (wpic << 12);
+               while(col_ytop <= y_end)
+               {
+                  int z_interp = (int)(z_fp >> 16);
+                  int v_interp = (int)(v_fp >> 16);
+                  int v_col = ((ns_corridor && u < 32) || (!ns_corridor && u >= 32))
+                              ? (63 - (v_interp & 63)) : (v_interp & 63);
+                  byte pcol = (tex_base + (v_col << 6))[WallTexRow(z_interp, TILE_UNIT_HEIGHT * 2)];
+                  if(slut)
+                     pcol = slut[pcol];
+                  else if(vault_dark)
+                     pcol = half_bright_lut[pcol];
+                  *vmem = pcol;
+                  vmem += 80;
+                  col_ytop++;
+                  z_fp += z_step;
+                  v_fp += v_step;
+               }
             }
             if(col_ytop > col_ybot)
                break;
@@ -1085,6 +1524,7 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
    long old_xint;
    int wallh, y_bound, wallpic, texture, u;
    byte *tex;
+   PROF_SCOPE(PROF_HT_VERT);
 
    if(nx < 0 || nx >= mapwidth || ny < 0 || ny >= mapheight)
       return;
@@ -1156,6 +1596,7 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
    long old_yint;
    int wallh, y_bound, wallpic, texture, u;
    byte *tex;
+   PROF_SCOPE(PROF_HT_HORIZ);
 
    if(nx < 0 || nx >= mapwidth || ny < 0 || ny >= mapheight)
       return;
@@ -1227,6 +1668,7 @@ static void ApplyRadialFillet(long cx, long cy, double R)
    double dx = (double)(xintercept - cx);
    double dy = (double)(yintercept - cy);
    double dist = sqrt(dx * dx + dy * dy);
+   PROF_SCOPE(PROF_RADIAL_FILLET);
 
    if(dist > R)
    {
@@ -1279,6 +1721,7 @@ static void ApplyQuarterCol(int tx, int ty, byte corner)
    long cy = (long)ty << TILESHIFT;
    double vx, vy, px, py, a, b, c, disc, u, ix, iy;
    double R = 32768.0;
+   PROF_SCOPE(PROF_QUARTER_COL);
 
    if(corner == FILLET_NE)      { cx += TILEGLOBAL; }
    else if(corner == FILLET_SW) { cy += TILEGLOBAL; }
@@ -1327,6 +1770,7 @@ static boolean Bevel90RayTest(int wx, int wy, byte corner, long hitx, long hity,
    double vy = (double)(hity - viewy);
    double ax, ay, rhs, denom, u, nx, ny;
    double xmin, xmax, ymin, ymax;
+   PROF_SCOPE(PROF_BEVEL90);
 
    if(corner == FILLET_NW)      { ax = 1.0;  ay = 1.0;  rhs = q;              xmin = 0.0;      xmax = q;    ymin = 0.0;      ymax = q; }
    else if(corner == FILLET_NE) { ax = 1.0;  ay = -1.0; rhs = full - q;       xmin = full - q; xmax = full; ymin = 0.0;      ymax = q; }
@@ -1384,6 +1828,7 @@ static boolean PillarRayTest(int wx, int wy, long hitx, long hity, long *outx, l
    double b = px * vx + py * vy;
    double c = px * px + py * py - R * R;
    double disc, u;
+   PROF_SCOPE(PROF_PILLAR_RAY);
 
    if(c <= 0.0)
    {
@@ -1414,6 +1859,7 @@ static void ApplyPillarTex(int wx, int wy, long ox, long oy, int *wallpic, int *
    double ratio;
    int t = ((int)((ang / 6.2831853071795865) * 256.0) + 32) & 63;
    byte wt = tilemap[wx][wy] & 63;
+   PROF_SCOPE(PROF_PILLAR_TEX);
    if(adx >= ady)
    {
       *wallpic = vertwall[wt];
@@ -1443,6 +1889,7 @@ static boolean IsSolidWallTile(int x, int y)
 static int CalcCornerShadeLevel(int tx, int ty, long frac, long adj_frac, byte c1, byte c2, boolean is_vert)
 {
    byte sp;
+   PROF_SCOPE(PROF_CORNER_SHADE);
    (void)adj_frac;
    (void)c1;
    (void)c2;
@@ -1471,6 +1918,7 @@ static int CalcFilletBlendLevel(int tx, int ty, long frac, byte c1, byte c2)
 {
    byte sp, f;
    long d;
+   PROF_SCOPE(PROF_FILLET_BLEND);
    if(!opt_edge_control || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
       return 0;
    sp = tileheight[tx][ty].special;
@@ -1510,6 +1958,7 @@ static void ApplyBisectorWallTex(int tx, int ty, long adj_x, long adj_y, boolean
    long rx, ry;
    boolean use_vert = false;
    int w_tx = tx, h_ty = ty;
+   PROF_SCOPE(PROF_BISECTOR_TEX);
 
    (void)was_vert;
    if(!opt_edge_control || tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
@@ -1633,7 +2082,7 @@ static void ApplyBisectorWallTex(int tx, int ty, long adj_x, long adj_y, boolean
       wt &= 63;
       *wallpic = vertwall[wt];
       *other_pic = horizwall[wt];
-      if(!was_vert && sp != CELL_QUARTERCOL && sp != CELL_FILL180)
+      if((!was_vert || sp == CELL_FULL90 || sp == CELL_FILL90) && sp != CELL_QUARTERCOL && sp != CELL_FILL180)
       {
          *tex_col = (int)(((adj_y + texdelta) >> 4) & 0xfc0);
          if(w_tx < tx)
@@ -1648,7 +2097,7 @@ static void ApplyBisectorWallTex(int tx, int ty, long adj_x, long adj_y, boolean
       wt &= 63;
       *wallpic = horizwall[wt];
       *other_pic = vertwall[wt];
-      if(was_vert && sp != CELL_QUARTERCOL && sp != CELL_FILL180)
+      if((was_vert || sp == CELL_FULL90 || sp == CELL_FILL90) && sp != CELL_QUARTERCOL && sp != CELL_FILL180)
       {
          *tex_col = (int)(((adj_x + texdelta) >> 4) & 0xfc0);
          if(h_ty > ty)
@@ -2328,12 +2777,10 @@ static void BuildWallShadeLUT(void)
         wall_shade_built = true;
 }
 
-static byte blend50_lut[256][256];
-static byte blend50_valid[256][32];
-
 static byte Blend50(byte c1, byte c2)
 {
         byte res;
+        PROF_SCOPE(PROF_BLEND50);
         if (c1 == c2)
                 return c1;
         if (blend50_valid[c1][c2 >> 3] & (1 << (c2 & 7)))
@@ -2408,6 +2855,7 @@ void VGAClearScreen (void)
         int y;
         byte *dst = vbuf;
         boolean dark_room = false;
+        PROF_SCOPE(PROF_VGACLEAR);
 
         if (player && player->areanumber < NUMAREAS)
                 dark_room = opt_room_light && !area_has_lamp[player->areanumber];
@@ -2470,6 +2918,7 @@ static void DrawTexturedFloor(void)
         double fsin = (double)viewsin / 65536.0;
         double dscale = (double)scale;
         double ceil_dz = 32.0;
+        PROF_SCOPE(PROF_TEX_PLANES);
 
         if (!opt_floors)
                 return;
@@ -2480,12 +2929,20 @@ static void DrawTexturedFloor(void)
         if (player && player->areanumber < NUMAREAS)
                 def_area = player->areanumber;
 
-        if (opt_high_ceil && player &&
-            player->tilex < (word)mapwidth &&
-            player->tiley < (word)mapheight &&
-            tileheight[player->tilex][player->tiley].ceilz > TILE_UNIT_HEIGHT)
+        if (opt_high_ceil)
         {
-                ceil_dz = (double)(tileheight[player->tilex][player->tiley].ceilz - 32);
+                int ctx = focaltx, cty = focalty;
+                if (ctx < 0 || ctx >= mapwidth || cty < 0 || cty >= mapheight ||
+                    (tilemap[ctx][cty] != 0 && !(tilemap[ctx][cty] & 0x80)))
+                {
+                        ctx = player ? (int)player->tilex : -1;
+                        cty = player ? (int)player->tiley : -1;
+                }
+                if (ctx >= 0 && ctx < mapwidth && cty >= 0 && cty < mapheight &&
+                    tileheight[ctx][cty].ceilz > TILE_UNIT_HEIGHT)
+                {
+                        ceil_dz = (double)(tileheight[ctx][cty].ceilz - 32);
+                }
         }
 
         for (a = 0; a < NUMAREAS; a++)
@@ -2494,9 +2951,14 @@ static void DrawTexturedFloor(void)
                 area_dark[a] = opt_room_light && !area_has_lamp[a];
         }
 
-        for (p = 0; p < 4; p++)
         {
-                VGAMAPMASK(1 << p);
+                static long row_wx0[MAXSCANLINES], row_wy0[MAXSCANLINES];
+                static long row_sx[MAXSCANLINES], row_sy[MAXSCANLINES];
+                static long row_s4x[MAXSCANLINES], row_s4y[MAXSCANLINES];
+                static byte *row_lit_slut[MAXSCANLINES], *row_dark_slut[MAXSCANLINES];
+                int shade_h = (half_h * 3) / 4;
+                double base_x_off = (double)(-half_w) + 0.5;
+
                 for (y = 0; y < half_h; y++)
                 {
                         double row_dy = (double)(half_h - y) - 0.5;
@@ -2504,50 +2966,23 @@ static void DrawTexturedFloor(void)
                         double step_scale = row_dist / dscale;
                         double step_x = step_scale * fsin;
                         double step_y = step_scale * fcos;
-                        double wx0 = (double)viewx + row_dist * fcos + ((double)(-half_w + p) + 0.5) * step_x;
-                        double wy0 = (double)viewy - row_dist * fsin + ((double)(-half_w + p) + 0.5) * step_y;
-                        long wx = (long)wx0;
-                        long wy = (long)wy0;
-                        long step4_x = (long)(step_x * 4.0);
-                        long step4_y = (long)(step_y * 4.0);
-                        byte *dst = vbuf + y * 80;
-                        byte *lit_slut = wall_shade_lut[1];
-                        byte *dark_slut = dark_wall_shade_lut[1];
                         int dy = half_h - 1 - y;
                         int dy_eq = (int)((double)dy * (32.0 / ceil_dz));
-                        int shade_h = (half_h * 3) / 4;
-                        int cur_area = def_area;
-
+                        row_sx[y] = (long)step_x;
+                        row_sy[y] = (long)step_y;
+                        row_s4x[y] = (long)(step_x * 4.0);
+                        row_s4y[y] = (long)(step_y * 4.0);
+                        row_wx0[y] = (long)((double)viewx + row_dist * fcos + base_x_off * step_x);
+                        row_wy0[y] = (long)((double)viewy - row_dist * fsin + base_x_off * step_y);
+                        row_lit_slut[y] = wall_shade_lut[1];
+                        row_dark_slut[y] = dark_wall_shade_lut[1];
                         if (opt_planes && shade_h > 0 && dy_eq < shade_h)
                         {
                                 int s = (7 - (dy_eq * 8) / shade_h) + 2;
                                 if (s < 1) s = 1;
                                 if (s > 7) s = 7;
-                                lit_slut = wall_shade_lut[s];
-                                dark_slut = dark_wall_shade_lut[s];
-                        }
-
-                        for (xb = 0; xb < row_bytes; xb++)
-                        {
-                                int tx = (int)(wx >> 16);
-                                int ty = (int)(wy >> 16);
-                                int u = (int)((wx >> 10) & 63);
-                                int v = (int)((wy >> 10) & 63);
-                                byte col;
-                                byte *slut;
-
-                                if ((unsigned)tx < (unsigned)mapwidth && (unsigned)ty < (unsigned)mapheight)
-                                {
-                                        word atile = *(mapsegs[0] + (ty << mapshift) + tx);
-                                        if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
-                                                cur_area = atile - AREATILE;
-                                }
-
-                                col = area_ftex[cur_area][(u << 6) + v];
-                                slut = area_dark[cur_area] ? dark_slut : lit_slut;
-                                *dst++ = slut[col];
-                                wx += step4_x;
-                                wy += step4_y;
+                                row_lit_slut[y] = wall_shade_lut[s];
+                                row_dark_slut[y] = dark_wall_shade_lut[s];
                         }
                 }
                 for (y = half_h; y < viewheight; y++)
@@ -2557,53 +2992,117 @@ static void DrawTexturedFloor(void)
                         double step_scale = row_dist / dscale;
                         double step_x = step_scale * fsin;
                         double step_y = step_scale * fcos;
-                        double wx0 = (double)viewx + row_dist * fcos + ((double)(-half_w + p) + 0.5) * step_x;
-                        double wy0 = (double)viewy - row_dist * fsin + ((double)(-half_w + p) + 0.5) * step_y;
-                        long wx = (long)wx0;
-                        long wy = (long)wy0;
-                        long step4_x = (long)(step_x * 4.0);
-                        long step4_y = (long)(step_y * 4.0);
-                        byte *dst = vbuf + y * 80;
-                        byte *lit_slut = NULL;
-                        byte *dark_slut = half_bright_lut;
                         int dy = y - half_h;
-                        int shade_h = (half_h * 3) / 4;
-                        int cur_area = def_area;
-
+                        row_sx[y] = (long)step_x;
+                        row_sy[y] = (long)step_y;
+                        row_s4x[y] = (long)(step_x * 4.0);
+                        row_s4y[y] = (long)(step_y * 4.0);
+                        row_wx0[y] = (long)((double)viewx + row_dist * fcos + base_x_off * step_x);
+                        row_wy0[y] = (long)((double)viewy - row_dist * fsin + base_x_off * step_y);
+                        row_lit_slut[y] = NULL;
+                        row_dark_slut[y] = half_bright_lut;
                         if (opt_planes && shade_h > 0 && dy < shade_h)
                         {
                                 int s = 7 - (dy * 8) / shade_h;
                                 if (s < 0) s = 0;
                                 if (s > 7) s = 7;
-                                lit_slut = wall_shade_lut[s];
-                                dark_slut = dark_wall_shade_lut[s];
+                                row_lit_slut[y] = wall_shade_lut[s];
+                                row_dark_slut[y] = dark_wall_shade_lut[s];
                         }
+                }
+
+        for (p = 0; p < 4; p++)
+        {
+                VGAMAPMASK(1 << p);
+                {
+                PROF_SCOPE(PROF_TEX_CEIL);
+                for (y = 0; y < half_h; y++)
+                {
+                        long wx = row_wx0[y] + p * row_sx[y];
+                        long wy = row_wy0[y] + p * row_sy[y];
+                        long step4_x = row_s4x[y];
+                        long step4_y = row_s4y[y];
+                        byte *dst = vbuf + y * 80;
+                        byte *lit_slut = row_lit_slut[y];
+                        byte *dark_slut = row_dark_slut[y];
+                        int prev_tx = -1, prev_ty = -1;
+                        byte *cur_ftex = area_ftex[def_area];
+                        byte *cur_slut = area_dark[def_area] ? dark_slut : lit_slut;
 
                         for (xb = 0; xb < row_bytes; xb++)
                         {
                                 int tx = (int)(wx >> 16);
                                 int ty = (int)(wy >> 16);
-                                int u = (int)((wx >> 10) & 63);
-                                int v = (int)((wy >> 10) & 63);
-                                byte col;
-                                byte *slut;
 
-                                if ((unsigned)tx < (unsigned)mapwidth && (unsigned)ty < (unsigned)mapheight)
+                                if (tx != prev_tx || ty != prev_ty)
                                 {
-                                        word atile = *(mapsegs[0] + (ty << mapshift) + tx);
-                                        if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
-                                                cur_area = atile - AREATILE;
+                                        prev_tx = tx;
+                                        prev_ty = ty;
+                                        if ((unsigned)tx < (unsigned)mapwidth && (unsigned)ty < (unsigned)mapheight)
+                                        {
+                                                word atile = *(mapsegs[0] + (ty << mapshift) + tx);
+                                                if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
+                                                {
+                                                        int a = atile - AREATILE;
+                                                        cur_ftex = area_ftex[a];
+                                                        cur_slut = area_dark[a] ? dark_slut : lit_slut;
+                                                }
+                                        }
                                 }
 
-                                col = area_ftex[cur_area][(u << 6) + v];
-                                slut = area_dark[cur_area] ? dark_slut : lit_slut;
-                                if (slut)
-                                        col = slut[col];
+                                *dst++ = cur_slut[cur_ftex[((wx >> 4) & 0xfc0) + ((wy >> 10) & 63)]];
+                                wx += step4_x;
+                                wy += step4_y;
+                        }
+                }
+                }
+                {
+                PROF_SCOPE(PROF_TEX_FLOOR);
+                for (y = half_h; y < viewheight; y++)
+                {
+                        long wx = row_wx0[y] + p * row_sx[y];
+                        long wy = row_wy0[y] + p * row_sy[y];
+                        long step4_x = row_s4x[y];
+                        long step4_y = row_s4y[y];
+                        byte *dst = vbuf + y * 80;
+                        byte *lit_slut = row_lit_slut[y];
+                        byte *dark_slut = row_dark_slut[y];
+                        int prev_tx = -1, prev_ty = -1;
+                        byte *cur_ftex = area_ftex[def_area];
+                        byte *cur_slut = area_dark[def_area] ? dark_slut : lit_slut;
+
+                        for (xb = 0; xb < row_bytes; xb++)
+                        {
+                                int tx = (int)(wx >> 16);
+                                int ty = (int)(wy >> 16);
+                                byte col;
+
+                                if (tx != prev_tx || ty != prev_ty)
+                                {
+                                        prev_tx = tx;
+                                        prev_ty = ty;
+                                        if ((unsigned)tx < (unsigned)mapwidth && (unsigned)ty < (unsigned)mapheight)
+                                        {
+                                                word atile = *(mapsegs[0] + (ty << mapshift) + tx);
+                                                if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
+                                                {
+                                                        int a = atile - AREATILE;
+                                                        cur_ftex = area_ftex[a];
+                                                        cur_slut = area_dark[a] ? dark_slut : lit_slut;
+                                                }
+                                        }
+                                }
+
+                                col = cur_ftex[((wx >> 4) & 0xfc0) + ((wy >> 10) & 63)];
+                                if (cur_slut)
+                                        col = cur_slut[col];
                                 *dst++ = col;
                                 wx += step4_x;
                                 wy += step4_y;
                         }
                 }
+                }
+        }
         }
 }
 
@@ -2899,6 +3398,7 @@ void DrawScaleds (void)
 
         statobj_t       *statptr;
         objtype         *obj;
+        PROF_SCOPE(PROF_DRAW_SCALEDS);
 
         visptr = &vislist[0];
 
@@ -3142,9 +3642,18 @@ void AsmRefresh()
         long ray_x = viewx, ray_y = viewy;
         int ray_tx = focaltx, ray_ty = focalty;
 
-        cur_floorz = tileheight[viewtx][viewty].floorz;
-        cur_ceilz  = opt_high_ceil ? tileheight[viewtx][viewty].ceilz : TILE_UNIT_HEIGHT;
-        cur_viewz  = cur_floorz + 32;
+        if (focaltx >= 0 && focaltx < mapwidth && focalty >= 0 && focalty < mapheight &&
+            (tilemap[focaltx][focalty] == 0 || (tilemap[focaltx][focalty] & 0x80)))
+        {
+            cur_floorz = tileheight[focaltx][focalty].floorz;
+            cur_ceilz  = opt_high_ceil ? tileheight[focaltx][focalty].ceilz : TILE_UNIT_HEIGHT;
+        }
+        else
+        {
+            cur_floorz = tileheight[viewtx][viewty].floorz;
+            cur_ceilz  = opt_high_ceil ? tileheight[viewtx][viewty].ceilz : TILE_UNIT_HEIGHT;
+        }
+        cur_viewz  = tileheight[viewtx][viewty].floorz + 32;
         arch_niche_ceilz = 0;
         arch_niche_dir = 0;
         col_ytop   = 0;
@@ -3200,6 +3709,8 @@ void AsmRefresh()
         if(xintercept>mapwidth*65536-1) xintercept=mapwidth*65536-1;
         if(yintercept<0) yintercept=0;
         if(yintercept>mapheight*65536-1) yintercept=mapheight*65536-1;
+
+        VGAMAPMASK(1 << (pixx & 3));
 
 #ifdef DEBUGRAYTRACER
 		  if(pixx==93)
@@ -3414,19 +3925,18 @@ vertentry:
                     }
                     else
                     {
-                        xintercept=xtile<<TILESHIFT;
                         if (opt_edge_control)
                         {
                                 int wy = (int)(yintercept >> TILESHIFT);
                                 if (xtile >= 0 && xtile < mapwidth && wy >= 0 && wy < mapheight)
                                 {
+                                    long hx = (xtilestep == -1) ? (((long)xtile + 1) << TILESHIFT) : ((long)xtile << TILESHIFT);
                                     if (tileheight[xtile][wy].special == CELL_BEVEL90)
                                     {
                                         byte bf = tilefillet[xtile][wy];
                                         long frac = yintercept & 0xffffL;
                                         byte b1 = (xtilestep == -1) ? FILLET_NE : FILLET_NW;
                                         byte b2 = (xtilestep == -1) ? FILLET_SE : FILLET_SW;
-                                        long hx = (xtilestep == -1) ? (xintercept + TILEGLOBAL) : xintercept;
                                         long ox, oy;
                                         if ((frac < 0x4000L && (bf & b1) && !Bevel90RayTest(xtile, wy, b1, hx, yintercept, &ox, &oy)) ||
                                             (frac >= 0xc000L && (bf & b2) && !Bevel90RayTest(xtile, wy, b2, hx, yintercept, &ox, &oy)))
@@ -3434,13 +3944,13 @@ vertentry:
                                     }
                                     else if (tileheight[xtile][wy].special == CELL_PILLAR)
                                     {
-                                        long hx = (xtilestep == -1) ? (xintercept + TILEGLOBAL) : xintercept;
                                         long ox, oy;
                                         if (!PillarRayTest(xtile, wy, hx, yintercept, &ox, &oy))
                                                 goto passvert;
                                     }
                                 }
                         }
+                        xintercept=xtile<<TILESHIFT;
                         HitVertWall();
                     }
                 }
@@ -3654,19 +4164,18 @@ horizentry:
                     }
                     else
                     {
-                        yintercept=ytile<<TILESHIFT;
                         if (opt_edge_control)
                         {
                                 int wx = (int)(xintercept >> TILESHIFT);
                                 if (wx >= 0 && wx < mapwidth && ytile >= 0 && ytile < mapheight)
                                 {
+                                    long hy = (ytilestep == -1) ? (((long)ytile + 1) << TILESHIFT) : ((long)ytile << TILESHIFT);
                                     if (tileheight[wx][ytile].special == CELL_BEVEL90)
                                     {
                                         byte bf = tilefillet[wx][ytile];
                                         long frac = xintercept & 0xffffL;
                                         byte b1 = (ytilestep == -1) ? FILLET_SW : FILLET_NW;
                                         byte b2 = (ytilestep == -1) ? FILLET_SE : FILLET_NE;
-                                        long hy = (ytilestep == -1) ? (yintercept + TILEGLOBAL) : yintercept;
                                         long ox, oy;
                                         if ((frac < 0x4000L && (bf & b1) && !Bevel90RayTest(wx, ytile, b1, xintercept, hy, &ox, &oy)) ||
                                             (frac >= 0xc000L && (bf & b2) && !Bevel90RayTest(wx, ytile, b2, xintercept, hy, &ox, &oy)))
@@ -3674,13 +4183,13 @@ horizentry:
                                     }
                                     else if (tileheight[wx][ytile].special == CELL_PILLAR)
                                     {
-                                        long hy = (ytilestep == -1) ? (yintercept + TILEGLOBAL) : yintercept;
                                         long ox, oy;
                                         if (!PillarRayTest(wx, ytile, xintercept, hy, &ox, &oy))
                                                 goto passhoriz;
                                     }
                                 }
                         }
+                        yintercept=ytile<<TILESHIFT;
                         HitHorizWall();
                     }
                 }
@@ -3738,7 +4247,10 @@ void WallRefresh (void)
 
         lastside = -1;                  // the first pixel is on a new wall
         DrawTexturedFloor ();
-        AsmRefresh ();
+        {
+                PROF_SCOPE(PROF_WALLREFRESH);
+                AsmRefresh ();
+        }
 }
 
 //==========================================================================
@@ -3753,6 +4265,8 @@ void WallRefresh (void)
 
 void    ThreeDRefresh (void)
 {
+        {
+        PROF_SCOPE(PROF_THREED);
 //
 // clear out the traced array
 //
@@ -3804,6 +4318,12 @@ void    ThreeDRefresh (void)
 
         if((long)vbuf > 0xa0000+PAGE3START)
                 vbuf=(byte *) 0xa0000;
+        }
+#if PROFILE_WOLF
+        prof_frames++;
+        if ((prof_frames % 70) == 0)
+                ProfDumpToFile();
+#endif
 
 #ifndef REMDEBUG
         if (fpscounter)
@@ -3819,10 +4339,12 @@ void    ThreeDRefresh (void)
                 }
                 fontnumber = 0;
                 SETFONTCOLOR(7,127);
-                PrintX=8; PrintY=190;
-                VWB_Bar(2,189,50,10,bordercol);
+                PrintX=4; PrintY=190;
+                VWB_Bar(2,189,86,10,bordercol);
                 US_PrintSigned(fps);
-                US_Print(" fps");
+                US_Print("fps ");
+                US_PrintSigned((fps > 0) ? (1000 / fps) : 0);
+                US_Print("ms");
         }
 #endif
 

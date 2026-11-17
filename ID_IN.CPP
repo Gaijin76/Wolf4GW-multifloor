@@ -49,10 +49,10 @@ union REGS regs;
 
 
 // 	Global variables
-		boolean		Keyboard[NumCodes];
+		volatile boolean	Keyboard[NumCodes];
 		boolean		Paused;
-		char		LastASCII;
-		ScanCode	LastScan;
+		volatile char		LastASCII;
+		volatile ScanCode	LastScan;
 
 		KeyboardDef	KbdDefs = {0x1d,0x38,0x47,0x48,0x49,0x4b,0x4d,0x4f,0x50,0x51};
 		JoystickDef	JoyDefs[MaxJoys];
@@ -669,9 +669,11 @@ IN_Shutdown(void)
 void
 IN_ClearKeysDown(void)
 {
+	int i;
 	LastScan = sc_None;
 	LastASCII = key_None;
-	memset (Keyboard,0,sizeof(Keyboard));
+	for (i = 0; i < NumCodes; i++)
+		Keyboard[i] = false;
 }
 
 

@@ -6,7 +6,8 @@ CXX = wpp386
 LD  = wlink
 
 ASMFLAGS = -mf -5r -w4 -e25 -zq
-CXXFLAGS = -w4 -e25 -j -zp1 -zq -ot -oi -ol -or -5r -bt=dos -mf
+CXXFLAGS = -w4 -e25 -j -zp1 -zq -od -d2 -5r -bt=dos -mf
+DRAW_CXXFLAGS = -w4 -e25 -j -zp1 -zq -ot -oi -ol -or -5r -bt=dos -mf
 
 OBJS = ID_US_A.OBJ WL_DRAW_A.OBJ GAMEPAL.OBJ ID_CA.OBJ ID_IN.OBJ ID_PM.OBJ &
        ID_SD.OBJ ID_US_1.OBJ ID_VH.OBJ ID_VL.OBJ SIGNON.OBJ WL_ACT1.OBJ &
@@ -20,7 +21,7 @@ WOLF3DA.EXE: $(OBJS)
 	@rm -f link_asm.rsp
 
 WL_DRAW_ASM.OBJ: WL_DRAW.CPP
-	$(CXX) WL_DRAW.CPP $(CXXFLAGS) -DUSE_ASM -fo=WL_DRAW_ASM.OBJ
+	$(CXX) WL_DRAW.CPP $(DRAW_CXXFLAGS) -DUSE_ASM -fo=WL_DRAW_ASM.OBJ
 
 .ASM.OBJ:
 	$(ASM) $[@ $(ASMFLAGS) -fo=$@

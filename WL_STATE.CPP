@@ -1035,6 +1035,20 @@ void DamageActor (objtype *ob, unsigned damage)
 =====================
 */
 
+static boolean IsDoorBlockingLine (unsigned doornum, int tx, int ty, unsigned intercept)
+{
+        byte sp = tileheight[tx][ty].special;
+        word pos = doorposition[doornum];
+        if (sp == CELL_DOOR_TOP || sp == CELL_DOOR_SWING)
+                return (pos < 0x8000u);
+        if (sp == CELL_DOOR_SPLIT)
+        {
+                unsigned half = pos >> 9;
+                return (intercept < 0x80u - half || intercept >= 0x80u + half);
+        }
+        return (intercept > pos);
+}
+
 boolean CheckLine (objtype *ob)
 {
         int     x1,y1,xt1,yt1,x2,y2,xt2,yt2;
@@ -1104,7 +1118,7 @@ boolean CheckLine (objtype *ob)
                         value &= ~0x80;
                         intercept = yfrac-ystep/2;
 
-                        if (intercept>doorposition[value])
+                        if (IsDoorBlockingLine(value, x, y, intercept))
                                 return false;
 
                 } while (x != xt2);
@@ -1158,7 +1172,7 @@ boolean CheckLine (objtype *ob)
                         value &= ~0x80;
                         intercept = xfrac-xstep/2;
 
-                        if (intercept>doorposition[value])
+                        if (IsDoorBlockingLine(value, x, y, intercept))
                                 return false;
                 } while (y != yt2);
         }

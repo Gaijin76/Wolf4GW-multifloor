@@ -52,6 +52,7 @@ tileheight_t tileheight[MAPSIZE][MAPSIZE];
 byte tilefillet[MAPSIZE][MAPSIZE];
 boolean area_has_lamp[NUMAREAS];
 int area_floor_tex[NUMAREAS];
+int area_dom_wall[NUMAREAS];
 
 static boolean IsWallSolidForHeight (int x, int y)
 {
@@ -60,6 +61,143 @@ static boolean IsWallSolidForHeight (int x, int y)
                 return true;
         t = tilemap[x][y];
         return (t != 0 && !(t & 0x80));
+}
+
+static boolean IsCorridorSideForDoor (int tx, int ty)
+{
+        if (tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+                return true;
+        if (tilemap[tx][ty] != 0)
+                return true;
+        return ((IsWallSolidForHeight(tx - 1, ty) && IsWallSolidForHeight(tx + 1, ty)) ||
+                (IsWallSolidForHeight(tx, ty - 1) && IsWallSolidForHeight(tx, ty + 1)));
+}
+
+static boolean DoorCanSwingAt (int x, int y, boolean vertical)
+{
+        if (vertical)
+                return !(IsCorridorSideForDoor(x - 1, y) || IsCorridorSideForDoor(x + 1, y));
+        return !(IsCorridorSideForDoor(x, y - 1) || IsCorridorSideForDoor(x, y + 1));
+}
+
+static word GetAreaAtTile (int x, int y)
+{
+        word a;
+        if (x < 0 || x >= mapwidth || y < 0 || y >= mapheight)
+                return 0;
+        a = MAPSPOT(x, y, 0);
+        return (a >= AREATILE && a < AREATILE + NUMAREAS) ? a : 0;
+}
+
+static void UnifyWallLineDoors (boolean vertical)
+{
+        int line_max = vertical ? mapwidth : mapheight;
+        int pos_max = vertical ? mapheight : mapwidth;
+        int line;
+
+        for (line = 0; line < line_max; line++)
+        {
+                int pos = 0;
+                while (pos < pos_max)
+                {
+                        int dx[64], dy[64];
+                        word a1[64], a2[64];
+                        byte used[64];
+                        int cnt = 0;
+                        int i, j;
+
+                        while (pos < pos_max)
+                        {
+                                int tx = vertical ? line : pos;
+                                int ty = vertical ? pos : line;
+                                byte t = tilemap[tx][ty];
+                                if (t != 0)
+                                        break;
+                                pos++;
+                        }
+                        while (pos < pos_max)
+                        {
+                                int tx = vertical ? line : pos;
+                                int ty = vertical ? pos : line;
+                                byte t = tilemap[tx][ty];
+                                if (t == 0)
+                                        break;
+                                if ((t & 0x80) && cnt < 64)
+                                {
+                                        int dnum = t & 0x7f;
+                                        if (doorobjlist[dnum].vertical == vertical &&
+                                            doorobjlist[dnum].lock != dr_elevator)
+                                        {
+                                                dx[cnt] = tx;
+                                                dy[cnt] = ty;
+                                                a1[cnt] = vertical ? GetAreaAtTile(tx - 1, ty) : GetAreaAtTile(tx, ty - 1);
+                                                a2[cnt] = vertical ? GetAreaAtTile(tx + 1, ty) : GetAreaAtTile(tx, ty + 1);
+                                                used[cnt] = 0;
+                                                cnt++;
+                                        }
+                                }
+                                pos++;
+                        }
+                        for (i = 0; i < cnt; i++)
+                        {
+                                byte chosen;
+                                boolean can_swing;
+                                if (used[i])
+                                        continue;
+                                chosen = tileheight[dx[i]][dy[i]].special;
+                                can_swing = DoorCanSwingAt(dx[i], dy[i], vertical);
+                                used[i] = 1;
+                                for (j = i + 1; j < cnt; j++)
+                                {
+                                        boolean share_area;
+                                        if (used[j])
+                                                continue;
+                                        share_area =
+                                                (a1[i] && (a1[j] == a1[i] || a2[j] == a1[i])) ||
+                                                (a2[i] && (a1[j] == a2[i] || a2[j] == a2[i]));
+                                        if (share_area)
+                                        {
+                                                used[j] = 1;
+                                                if (!DoorCanSwingAt(dx[j], dy[j], vertical))
+                                                        can_swing = false;
+                                        }
+                                }
+                                if (chosen == CELL_DOOR_SWING && !can_swing)
+                                        chosen = CELL_DOOR_SPLIT;
+                                tileheight[dx[i]][dy[i]].special = chosen;
+                                for (j = i + 1; j < cnt; j++)
+                                {
+                                        boolean share_area =
+                                                (a1[i] && (a1[j] == a1[i] || a2[j] == a1[i])) ||
+                                                (a2[i] && (a1[j] == a2[i] || a2[j] == a2[i]));
+                                        if (share_area)
+                                                tileheight[dx[j]][dy[j]].special = chosen;
+                                }
+                        }
+                }
+        }
+}
+
+byte PlainWallTile (byte wt)
+{
+        switch (wt & 63)
+        {
+        case 3:  case 6:           return 1;
+        case 4:                    return 2;
+        case 7:                    return 5;
+        case 9:  case 41:          return 8;
+        case 10: case 11: case 23: return 12;
+        case 14:                   return 15;
+        case 18: case 38:          return 17;
+        case 25:                   return 19;
+        case 24: case 26: case 28: return 27;
+        case 30: case 31: case 32: return 29;
+        case 36: case 40:          return 34;
+        case 37: case 39: case 43: return 35;
+        case 47:                   return 42;
+        case 52:                   return 13;
+        default:                   return (wt & 63);
+        }
 }
 
 void InitTileHeights (void)
@@ -108,10 +246,36 @@ void InitTileHeights (void)
 
                         if (tilemap[x][y] & 0x80)
                         {
-                                // Doorway: 1 tile tall with semicircular arch cutout above
+                                int dnum = tilemap[x][y] & 0x7f;
                                 tileheight[x][y].ceilz = TILE_UNIT_HEIGHT;
-                                tileheight[x][y].flags = TH_ARCH_CUTOUT;
-                                tileheight[x][y].special = CELL_ARCHWAY;
+                                if (doorobjlist[dnum].lock == dr_elevator)
+                                {
+                                        tileheight[x][y].flags = TH_ARCH_CUTOUT;
+                                        tileheight[x][y].special = CELL_ARCHWAY;
+                                }
+                                else
+                                {
+                                        switch (dnum & 3)
+                                        {
+                                        case 0:
+                                                tileheight[x][y].flags = TH_ARCH_CUTOUT;
+                                                tileheight[x][y].special = CELL_DOOR_TOP;
+                                                break;
+                                        case 1:
+                                                tileheight[x][y].flags = TH_ARCH_CUTOUT;
+                                                tileheight[x][y].special = CELL_DOOR_SPLIT;
+                                                break;
+                                        case 2:
+                                                tileheight[x][y].flags = TH_ARCH_CUTOUT;
+                                                tileheight[x][y].special = DoorCanSwingAt(x, y, doorobjlist[dnum].vertical)
+                                                                           ? CELL_DOOR_SWING : CELL_DOOR_SPLIT;
+                                                break;
+                                        default:
+                                                tileheight[x][y].flags = TH_ARCH_CUTOUT;
+                                                tileheight[x][y].special = CELL_ARCHWAY;
+                                                break;
+                                        }
+                                }
                         }
                         else if (tilemap[x][y] == 0)
                         {
@@ -363,6 +527,44 @@ void InitTileHeights (void)
                 }
         }
 
+        // Unify door types on the same continuous wall of a room, then init DoorSwing edges
+        UnifyWallLineDoors(true);
+        UnifyWallLineDoors(false);
+        for (x = 0; x < mapwidth; x++)
+        {
+                for (y = 0; y < mapheight; y++)
+                {
+                        if ((tilemap[x][y] & 0x80) && tileheight[x][y].special == CELL_DOOR_SWING)
+                        {
+                                int dnum = tilemap[x][y] & 0x7f;
+                                if (doorobjlist[dnum].vertical)
+                                {
+                                        int open_x;
+                                        dooredge[dnum] = (player && player->x < ((long)x << TILESHIFT)) ? 1 : 0;
+                                        open_x = x + ((dooredge[dnum] == 0) ? 1 : -1);
+                                        if (open_x >= 0 && open_x < mapwidth)
+                                        {
+                                                word oa = MAPSPOT(open_x, y, 0);
+                                                if (oa >= AREATILE && oa < AREATILE + NUMAREAS)
+                                                        MAPSPOT(x, y, 0) = oa;
+                                        }
+                                }
+                                else
+                                {
+                                        int open_y;
+                                        dooredge[dnum] = (player && player->y < ((long)y << TILESHIFT)) ? 1 : 0;
+                                        open_y = y + ((dooredge[dnum] == 0) ? 1 : -1);
+                                        if (open_y >= 0 && open_y < mapheight)
+                                        {
+                                                word oa = MAPSPOT(x, open_y, 0);
+                                                if (oa >= AREATILE && oa < AREATILE + NUMAREAS)
+                                                        MAPSPOT(x, y, 0) = oa;
+                                        }
+                                }
+                        }
+                }
+        }
+
         // Openings adjacent to a cylindrical pillar: flat 1.5-cell architrave (no arch cutout)
         for (x = 0; x < mapwidth; x++)
         {
@@ -415,8 +617,8 @@ void InitTileHeights (void)
                                         if (nx >= 0 && nx < mapwidth && ny >= 0 && ny < mapheight)
                                         {
                                                 byte wt = tilemap[nx][ny];
-                                                if (wt != 0 && !(wt & 0x80) && (wt & 63) > 0)
-                                                        wall_counts[area][wt & 63]++;
+                                                if (wt != 0 && !(wt & 0x80) && wt != 64 && (wt & 63) > 0)
+                                                        wall_counts[area][PlainWallTile(wt & 63)]++;
                                         }
                                 }
                         }
@@ -434,7 +636,51 @@ void InitTileHeights (void)
                                         best_w = w;
                                 }
                         }
+                        area_dom_wall[a] = best_w;
                         area_floor_tex[a] = horizwall[best_w];
+                }
+        }
+
+        // Fix doorway jamb / arch texture once per DoorSwing tile using undecorated flanking wall
+        for (x = 0; x < mapwidth; x++)
+        {
+                for (y = 0; y < mapheight; y++)
+                {
+                        if ((tilemap[x][y] & 0x80) && tileheight[x][y].special == CELL_DOOR_SWING)
+                        {
+                                int dnum = tilemap[x][y] & 0x7f;
+                                boolean vert = doorobjlist[dnum].vertical;
+                                int ax = vert ? (x + ((dooredge[dnum] == 0) ? -1 : 1)) : x;
+                                int ay = vert ? y : (y + ((dooredge[dnum] == 0) ? -1 : 1));
+                                int dw_area = 0;
+                                int s1 = 0, s2 = 0, dw = 1;
+                                if (ax >= 0 && ax < mapwidth && ay >= 0 && ay < mapheight)
+                                {
+                                        word atile = MAPSPOT(ax, ay, 0);
+                                        if (atile >= AREATILE && atile < AREATILE + NUMAREAS)
+                                                dw_area = area_dom_wall[atile - AREATILE];
+                                }
+                                if (vert)
+                                {
+                                        if (y > 0 && tilemap[x][y - 1] != 0 && !(tilemap[x][y - 1] & 0x80) && tilemap[x][y - 1] != 64)
+                                                s1 = PlainWallTile(tilemap[x][y - 1] & 63);
+                                        if (y < mapheight - 1 && tilemap[x][y + 1] != 0 && !(tilemap[x][y + 1] & 0x80) && tilemap[x][y + 1] != 64)
+                                                s2 = PlainWallTile(tilemap[x][y + 1] & 63);
+                                }
+                                else
+                                {
+                                        if (x > 0 && tilemap[x - 1][y] != 0 && !(tilemap[x - 1][y] & 0x80) && tilemap[x - 1][y] != 64)
+                                                s1 = PlainWallTile(tilemap[x - 1][y] & 63);
+                                        if (x < mapwidth - 1 && tilemap[x + 1][y] != 0 && !(tilemap[x + 1][y] & 0x80) && tilemap[x + 1][y] != 64)
+                                                s2 = PlainWallTile(tilemap[x + 1][y] & 63);
+                                }
+                                if (s1 > 0 && s1 == dw_area) dw = s1;
+                                else if (s2 > 0 && s2 == dw_area) dw = s2;
+                                else if (s1 > 0) dw = s1;
+                                else if (s2 > 0) dw = s2;
+                                else if (dw_area > 0) dw = dw_area;
+                                tileheight[x][y].archtex = (byte)dw;
+                        }
                 }
         }
 }

@@ -499,9 +499,16 @@ static short col_ceil_y1[MAXVIEWWIDTH][MAX_CEIL_SPANS];
 static byte  col_ceil_ci[MAXVIEWWIDTH][MAX_CEIL_SPANS];
 static byte  col_ceil_cnt[MAXVIEWWIDTH];
 static short col_floor_y0[MAXVIEWWIDTH];
+static short col_floor_cap[MAXVIEWWIDTH];
+static short col_ceil_cap[MAXVIEWWIDTH];
+static int   col_topdoor_wh[MAXVIEWWIDTH];
+static short col_topdoor_y[MAXVIEWWIDTH];
+static int   col_botdoor_wh[MAXVIEWWIDTH];
+static short col_botdoor_y[MAXVIEWWIDTH];
 static int   col_uncov_top, span_half_h;
 static int   span_max_ceil_y, span_min_ceil_cov_y;
-static int   span_min_floor_y, span_max_floor_y;
+static int   span_min_floor_y, span_max_floor_y, span_min_floor_cap;
+static boolean col_skip_ceil_span = false;
 static int   span_ceil_ci_mask;
 static int   span_ceil_max_y[3];
 
@@ -515,6 +522,8 @@ static byte CeilIndexFromZ(short cz)
 
 static void PushUncovCeilSpan(int x, int y0, int y1, byte ci)
 {
+   if(y1 >= (int)col_ceil_cap[x])
+      y1 = (int)col_ceil_cap[x] - 1;
    if(y0 <= y1 && col_ceil_cnt[x] < MAX_CEIL_SPANS)
    {
       int idx = col_ceil_cnt[x]++;
@@ -529,6 +538,14 @@ static void MarkColDrawnSpan(int x, int y0, int y1)
    int top_end;
    if(!opt_floors)
       return;
+   if(col_skip_ceil_span)
+   {
+      if(y0 < (int)col_ceil_cap[x])
+         col_ceil_cap[x] = (short)y0;
+      if(y1 + 1 > col_floor_y0[x])
+         col_floor_y0[x] = (short)(y1 + 1);
+      return;
+   }
    top_end = (y0 < span_half_h) ? (y0 - 1) : (span_half_h - 1);
    if(col_uncov_top <= top_end)
       PushUncovCeilSpan(x, col_uncov_top, top_end, CeilIndexFromZ(cur_ceilz));
@@ -547,6 +564,8 @@ static void FinalizeColSpan(int x)
       PushUncovCeilSpan(x, col_uncov_top, span_half_h - 1, CeilIndexFromZ(cur_ceilz));
    if(col_floor_y0[x] > viewheight)
       col_floor_y0[x] = (short)viewheight;
+   if(col_floor_cap[x] < span_min_floor_cap)
+      span_min_floor_cap = col_floor_cap[x];
    if(col_floor_y0[x] < span_min_floor_y)
       span_min_floor_y = col_floor_y0[x];
    if(col_floor_y0[x] > span_max_floor_y)
@@ -626,6 +645,9 @@ static int col_shade_level = -1;
 static byte *col_blend_tex = NULL;
 static int col_blend_level = 0;
 static boolean col_dark_room = false;
+static int col_z_tex_shift = 0;
+static boolean col_z_tex_double = false;
+static boolean col_mirror_top = false;
 static void BuildWallShadeLUT(void);
 static byte Blend50(byte c1, byte c2);
 static byte blend50_lut[256][256];
@@ -798,7 +820,12 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
    if(!fast_luts_built)
       BuildFastMathLUTs();
    z_step = (wallh < 1024) ? z_step_lut[wallh] : (16777216L / (long)wallh);
-   z_fp = (long)zbot << 16;
+   z_fp = (long)(zbot - col_z_tex_shift) << 16;
+   if(col_z_tex_double)
+   {
+      z_step <<= 1;
+      z_fp <<= 1;
+   }
 
    if(y_cur > yclip_bot)
    {
@@ -811,11 +838,29 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
    prev_z = -1;
    col = 0;
 
-   if(!col_blend_tex || col_blend_level <= 0)
+   if(col_mirror_top)
+   {
+      while(y_cur >= y_start)
+      {
+         int z_tex = (int)(z_fp >> 16);
+         if(z_tex != prev_z)
+         {
+            int row = (z_tex >= 64) ? ((z_tex - 64) & 63) : ((~z_tex) & 63);
+            prev_z = z_tex;
+            col = tex[row];
+            if(slut) col = slut[col];
+         }
+         *vmem = col;
+         vmem -= 80;
+         y_cur--;
+         z_fp += z_step;
+      }
+   }
+   else if(!col_blend_tex || col_blend_level <= 0)
    {
 #ifdef USE_ASM
       AsmDrawWallFast(vmem, y_cur - y_start + 1, z_fp, z_step, tex,
-                      slut ? slut : ident_lut, (ztop > 64) ? 1 : 0);
+                      slut ? slut : ident_lut, (!col_z_tex_double && ztop > 64) ? 1 : 0);
 #else
       while(y_cur >= y_start)
       {
@@ -824,7 +869,7 @@ static void DrawWallSlice(int x, int zbot, int ztop, int wallh, byte *tex, int y
          {
             int row = (~z_tex) & 63;
             prev_z = z_tex;
-            if(ztop > 64)
+            if(!col_z_tex_double && ztop > 64)
             {
                if(z_tex == 63 && row == 0) row = 1;
                else if(z_tex == 64 && row == 63) row = 62;
@@ -1410,19 +1455,21 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
 static int PickArchTextureVert(int nx, int ny)
 {
    byte t;
+   if(tileheight[nx][ny].special == CELL_DOOR_SWING && tileheight[nx][ny].archtex)
+      return vertwall[tileheight[nx][ny].archtex];
    if(tileheight[nx][ny].archtex)
       return tileheight[nx][ny].archtex;
    if(ny > 0)
    {
       t = tilemap[nx][ny - 1];
       if(t != 0 && !(t & 0x80) && t != 64)
-         return vertwall[t & 63];
+         return vertwall[PlainWallTile(t & 63)];
    }
    if(ny < mapheight - 1)
    {
       t = tilemap[nx][ny + 1];
       if(t != 0 && !(t & 0x80) && t != 64)
-         return vertwall[t & 63];
+         return vertwall[PlainWallTile(t & 63)];
    }
    return vertwall[1];
 }
@@ -1430,19 +1477,21 @@ static int PickArchTextureVert(int nx, int ny)
 static int PickArchTextureHoriz(int nx, int ny)
 {
    byte t;
+   if(tileheight[nx][ny].special == CELL_DOOR_SWING && tileheight[nx][ny].archtex)
+      return horizwall[tileheight[nx][ny].archtex];
    if(tileheight[nx][ny].archtex)
       return tileheight[nx][ny].archtex;
    if(nx > 0)
    {
       t = tilemap[nx - 1][ny];
       if(t != 0 && !(t & 0x80) && t != 64)
-         return horizwall[t & 63];
+         return horizwall[PlainWallTile(t & 63)];
    }
    if(nx < mapwidth - 1)
    {
       t = tilemap[nx + 1][ny];
       if(t != 0 && !(t & 0x80) && t != 64)
-         return horizwall[t & 63];
+         return horizwall[PlainWallTile(t & 63)];
    }
    return horizwall[1];
 }
@@ -1481,13 +1530,28 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
 
    if(ns_corridor)
    {
-      wallpic_a = vertwall[tilemap[tx - 1][ty] & 63];
-      wallpic_b = vertwall[tilemap[tx + 1][ty] & 63];
+      wallpic_a = vertwall[PlainWallTile(tilemap[tx - 1][ty] & 63)];
+      wallpic_b = vertwall[PlainWallTile(tilemap[tx + 1][ty] & 63)];
    }
    else
    {
-      wallpic_a = horizwall[tilemap[tx][ty - 1] & 63];
-      wallpic_b = horizwall[tilemap[tx][ty + 1] & 63];
+      wallpic_a = horizwall[PlainWallTile(tilemap[tx][ty - 1] & 63)];
+      wallpic_b = horizwall[PlainWallTile(tilemap[tx][ty + 1] & 63)];
+   }
+   if(tileheight[tx][ty].special == CELL_DOOR_SWING)
+   {
+      if(tileheight[tx][ty].archtex)
+         wallpic_a = wallpic_b = ns_corridor ? vertwall[tileheight[tx][ty].archtex] : horizwall[tileheight[tx][ty].archtex];
+      else
+      {
+         word atile = MAPSPOT(tx, ty, 0);
+         if(atile >= AREATILE && atile < AREATILE + NUMAREAS)
+            wallpic_a = wallpic_b = area_floor_tex[atile - AREATILE];
+      }
+   }
+   else if(tilemap[tx][ty] & 0x80)
+   {
+      wallpic_a = wallpic_b = ns_corridor ? (DOORWALL + 3) : (DOORWALL + 2);
    }
 
    dx = x1 - x0;
@@ -2339,7 +2403,15 @@ void HitVertWall (void)
         {                                                               // check for adjacent doors
                 ytile = (short)(yintercept>>TILESHIFT);
                 if ( tilemap[xtile-xtilestep][ytile]&0x80 )
-                        wallpic = DOORWALL+3;
+                {
+                        if (tileheight[xtile-xtilestep][ytile].special == CELL_DOOR_SWING)
+                        {
+                                int dw = tileheight[xtile-xtilestep][ytile].archtex;
+                                wallpic = vertwall[(dw > 0) ? dw : 1];
+                        }
+                        else
+                                wallpic = DOORWALL+3;
+                }
                 else
                         wallpic = vertwall[tilehit & ~0x40];
         }
@@ -2487,7 +2559,15 @@ void HitHorizWall (void)
         {                                                               // check for adjacent doors
                 xtile = (short)(xintercept>>TILESHIFT);
                 if ( tilemap[xtile][ytile-ytilestep]&0x80)
-                        wallpic = DOORWALL+2;
+                {
+                        if (tileheight[xtile][ytile-ytilestep].special == CELL_DOOR_SWING)
+                        {
+                                int dw = tileheight[xtile][ytile-ytilestep].archtex;
+                                wallpic = horizwall[(dw > 0) ? dw : 1];
+                        }
+                        else
+                                wallpic = DOORWALL+2;
+                }
                 else
                         wallpic = horizwall[tilehit & ~0x40];
         }
@@ -2606,6 +2686,156 @@ void HitHorizWall (void)
 
 //==========================================================================
 
+static boolean DoorSwingRayTestDir (int cur_tx, int cur_ty, int doornum, long entry_x, long entry_y,
+                                    double rx, double ry,
+                                    long *out_x, long *out_y, int *out_tex_u, boolean *out_use_vert_shade)
+{
+        int dtx = doorobjlist[doornum].tilex;
+        int dty = doorobjlist[doornum].tiley;
+        byte edge = dooredge[doornum];
+        int sdir = doorswingdir[doornum] ? (int)doorswingdir[doornum] : ((edge == 0) ? 1 : -1);
+        double edge_ofs = (edge == 0) ? 1024.0 : 64512.0;
+        double theta, cs, sn, hx, hy, lx, ly, px, py, denom, t, u;
+        long hit_x, hit_y;
+        theta = ((double)doorposition[doornum] / 65535.0) * (3.14159265358979323846 * 0.5);
+        cs = cos(theta);
+        sn = sin(theta);
+        if (doorobjlist[doornum].vertical)
+        {
+                hx = (double)((long)dtx << TILESHIFT) + edge_ofs;
+                hy = (double)((long)dty << TILESHIFT) + 64512.0;
+                lx = (double)sdir * 63488.0 * sn;
+                ly = -63488.0 * cs;
+                *out_use_vert_shade = (cs >= sn);
+        }
+        else
+        {
+                hx = (double)((long)dtx << TILESHIFT) + 64512.0;
+                hy = (double)((long)dty << TILESHIFT) + edge_ofs;
+                lx = -63488.0 * cs;
+                ly = (double)sdir * 63488.0 * sn;
+                *out_use_vert_shade = (sn > cs);
+        }
+        px = (double)entry_x;
+        py = (double)entry_y;
+        denom = rx * ly - ry * lx;
+        if (denom > -1e-3 && denom < 1e-3)
+                return false;
+        t = ((hx - px) * ly - (hy - py) * lx) / denom;
+        u = ((hx - px) * ry - (hy - py) * rx) / denom;
+        if (t < -0.001 || u < 0.0 || u > 1.0)
+                return false;
+        hit_x = (long)(hx + u * lx + 0.5);
+        hit_y = (long)(hy + u * ly + 0.5);
+        if ((int)(hit_x >> TILESHIFT) != cur_tx || (int)(hit_y >> TILESHIFT) != cur_ty)
+                return false;
+        *out_x = hit_x;
+        *out_y = hit_y;
+        *out_tex_u = (int)(u * 63.999);
+        return true;
+}
+
+static boolean DoorSwingRayTest (int cur_tx, int cur_ty, int doornum, long entry_x, long entry_y,
+                                 long *out_x, long *out_y, int *out_tex_u, boolean *out_use_vert_shade)
+{
+        double rx = (double)(entry_x - viewx);
+        double ry = (double)(entry_y - viewy);
+        if (rx == 0.0 && ry == 0.0)
+        {
+                rx = (double)xtilestep * 65536.0;
+                ry = (double)ystep;
+        }
+        return DoorSwingRayTestDir(cur_tx, cur_ty, doornum, entry_x, entry_y, rx, ry,
+                                   out_x, out_y, out_tex_u, out_use_vert_shade);
+}
+
+static boolean DrawSwingDoorSlice (int doornum, int prev_x, int prev_y,
+                                   long hit_x, long hit_y, int tex_u, boolean use_vert_shade)
+{
+        long old_x = xintercept, old_y = yintercept;
+        int wh, wood_pic, texture, y_top_door;
+        int dtx = doorobjlist[doornum].tilex;
+        int dty = doorobjlist[doornum].tiley;
+        short d_floorz = tileheight[dtx][dty].floorz;
+        short d_top = opt_high_ceil ? tileheight[dtx][dty].ceilz : TILE_UNIT_HEIGHT;
+        xintercept = hit_x;
+        yintercept = hit_y;
+        wh = CalcHeight();
+        xintercept = old_x;
+        yintercept = old_y;
+        if (opt_arc && opt_high_ceil && (tileheight[dtx][dty].flags & TH_ARCH_CUTOUT))
+                d_top += arch_offset[tex_u & 63];
+        else if (d_top > cur_ceilz)
+                d_top = cur_ceilz;
+        wood_pic = use_vert_shade ? vertwall[12] : horizwall[12];
+        texture = (tex_u & 63) << 6;
+        col_dark_room = IsCellDark(prev_x, prev_y);
+        col_z_tex_double = true;
+        col_skip_ceil_span = (d_top < cur_ceilz);
+        DrawWallSlice(pixx, d_floorz, d_top, wh, Pages + (wood_pic << 12) + texture, col_ytop, col_ybot);
+        col_skip_ceil_span = false;
+        col_z_tex_double = false;
+        col_dark_room = false;
+        y_top_door = viewheight / 2 - (int)(((long)(d_top - cur_viewz) * (long)wh) / 256L);
+        if (y_top_door <= col_ytop)
+        {
+                wallheight[pixx] = wh;
+                return true;
+        }
+        if (y_top_door - 1 < col_ybot)
+                col_ybot = y_top_door - 1;
+        col_botdoor_wh[pixx] = wh;
+        col_botdoor_y[pixx] = (short)((y_top_door > viewheight) ? viewheight : y_top_door);
+        return (col_ytop > col_ybot);
+}
+
+static byte doortop_rot_tex[8][4096];
+static byte doortop_rot_valid[8];
+
+static byte *GetRotatedDoorTex (int doorpage, int tex_col_u)
+{
+        int idx = doorpage - DOORWALL;
+        if (idx < 0 || idx >= 8)
+                return Pages + (doorpage << 12) + ((tex_col_u & 63) << 6);
+        if (!doortop_rot_valid[idx])
+        {
+                byte *src = Pages + (doorpage << 12);
+                int u, r;
+                for (u = 0; u < 64; u++)
+                        for (r = 0; r < 64; r++)
+                                doortop_rot_tex[idx][(u << 6) + r] = src[((63 - r) << 6) + u];
+                doortop_rot_valid[idx] = 1;
+        }
+        return &doortop_rot_tex[idx][(tex_col_u & 63) << 6];
+}
+
+static void DrawDoorLeafSlice (byte dsp, int doorpage, int texture,
+                               int door_bot, int door_top, int wh, int lift)
+{
+        if (dsp == CELL_ARCHWAY && door_top > TILE_UNIT_HEIGHT)
+        {
+                col_z_tex_shift = 0;
+                col_mirror_top = true;
+                DrawWallSlice(pixx, TILE_UNIT_HEIGHT, door_top, wh,
+                              GetRotatedDoorTex(doorpage, (texture >> 6) & 63), col_ytop, col_ybot);
+                col_mirror_top = false;
+                if (door_bot < TILE_UNIT_HEIGHT)
+                        DrawWallSlice(pixx, door_bot, TILE_UNIT_HEIGHT, wh,
+                                      Pages + (doorpage << 12) + texture, col_ytop, col_ybot);
+        }
+        else
+        {
+                byte *slice_tex = (dsp == CELL_DOOR_TOP)
+                                  ? GetRotatedDoorTex(doorpage, (texture >> 6) & 63)
+                                  : (Pages + (doorpage << 12) + texture);
+                col_z_tex_shift = lift;
+                col_mirror_top = (dsp == CELL_DOOR_TOP || dsp == CELL_DOOR_SPLIT);
+                DrawWallSlice(pixx, door_bot, door_top, wh, slice_tex, col_ytop, col_ybot);
+                col_mirror_top = false;
+                col_z_tex_shift = 0;
+        }
+}
+
 /*
 ====================
 =
@@ -2620,14 +2850,30 @@ int HitHorizDoor (void)
         int doornum;
         int texture;
         int wh;
+        int dtx = (int)(xintercept >> TILESHIFT);
+        byte dsp = (dtx >= 0 && dtx < mapwidth && ytile >= 0 && ytile < mapheight)
+                   ? tileheight[dtx][ytile].special : (byte)CELL_ARCHWAY;
 
         doornum = tilehit&0x7f;
-        texture = ((xintercept-doorposition[doornum])>>4)&0xfc0;
+        if (dsp == CELL_DOOR_SPLIT)
+        {
+                word half_open = doorposition[doornum] >> 1;
+                word u = (word)xintercept;
+                word u_tex = (u < 0x8000u) ? (word)(u + half_open) : (word)(u - half_open);
+                u_tex = (word)(u_tex + 0x8000u);
+                texture = (u_tex >> 4) & 0xfc0;
+        }
+        else if (dsp == CELL_DOOR_TOP || dsp == CELL_DOOR_SWING)
+                texture = (xintercept >> 4) & 0xfc0;
+        else
+                texture = ((xintercept-doorposition[doornum])>>4)&0xfc0;
         wh = CalcHeight();
-        if (!hit_door_arch)
+        if (!hit_door_arch && !(dsp == CELL_DOOR_TOP && doorposition[doornum] > 0))
                 wallheight[pixx] = wh;
 
-        switch(doorobjlist[doornum].lock)
+        if (dsp == CELL_DOOR_SWING)
+                doorpage = horizwall[12];
+        else switch(doorobjlist[doornum].lock)
         {
                 case dr_normal:
                         doorpage = DOORWALL;
@@ -2641,20 +2887,37 @@ int HitHorizDoor (void)
                 case dr_elevator:
                         doorpage = DOORWALL+4;
                         break;
+                default:
+                        doorpage = DOORWALL;
+                        break;
         }
 
         {
                 int door_top = cur_ceilz;
-                int dtx = (int)(xintercept >> TILESHIFT);
+                int door_bot = cur_floorz;
+                int lift = 0;
                 if (opt_arc && opt_high_ceil && dtx >= 0 && dtx < mapwidth && ytile >= 0 && ytile < mapheight &&
                     (tileheight[dtx][ytile].flags & TH_ARCH_CUTOUT))
                 {
                         int u = (int)((xintercept >> 10) & 63);
                         door_top = cur_ceilz + arch_offset[u];
                 }
+                if (dsp == CELL_DOOR_TOP)
+                {
+                        lift = (int)(((long)(doorposition[doornum] + 1L) * (long)TILE_UNIT_HEIGHT) >> 16);
+                        door_bot = cur_floorz + lift;
+                }
                 col_dark_room = IsCellDark(dtx, ytile - ytilestep);
-                DrawWallSlice(pixx, cur_floorz, door_top, wh, Pages+(doorpage<<12)+texture, col_ytop, col_ybot);
+                DrawDoorLeafSlice(dsp, doorpage, texture, door_bot, door_top, wh, lift);
                 col_dark_room = false;
+                if (lift > 0)
+                {
+                        int y_bot_door = viewheight / 2 - (int)(((long)(door_bot - cur_viewz) * (long)wh) / 256L);
+                        if (y_bot_door > col_ytop)
+                                col_ytop = y_bot_door;
+                        col_topdoor_wh[pixx] = wh;
+                        col_topdoor_y[pixx] = (short)((y_bot_door < 0) ? 0 : y_bot_door);
+                }
         }
         return wh;
 }
@@ -2675,14 +2938,30 @@ int HitVertDoor (void)
         int doornum;
         int texture;
         int wh;
+        int dty = (int)(yintercept >> TILESHIFT);
+        byte dsp = (xtile >= 0 && xtile < mapwidth && dty >= 0 && dty < mapheight)
+                   ? tileheight[xtile][dty].special : (byte)CELL_ARCHWAY;
 
         doornum = tilehit&0x7f;
-        texture = ((yintercept-doorposition[doornum])>>4)&0xfc0;
+        if (dsp == CELL_DOOR_SPLIT)
+        {
+                word half_open = doorposition[doornum] >> 1;
+                word u = (word)yintercept;
+                word u_tex = (u < 0x8000u) ? (word)(u + half_open) : (word)(u - half_open);
+                u_tex = (word)(u_tex + 0x8000u);
+                texture = (u_tex >> 4) & 0xfc0;
+        }
+        else if (dsp == CELL_DOOR_TOP || dsp == CELL_DOOR_SWING)
+                texture = (yintercept >> 4) & 0xfc0;
+        else
+                texture = ((yintercept-doorposition[doornum])>>4)&0xfc0;
         wh = CalcHeight();
-        if (!hit_door_arch)
+        if (!hit_door_arch && !(dsp == CELL_DOOR_TOP && doorposition[doornum] > 0))
                 wallheight[pixx] = wh;
 
-        switch(doorobjlist[doornum].lock)
+        if (dsp == CELL_DOOR_SWING)
+                doorpage = vertwall[12];
+        else switch(doorobjlist[doornum].lock)
         {
                 case dr_normal:
                         doorpage = DOORWALL+1;
@@ -2696,20 +2975,37 @@ int HitVertDoor (void)
                 case dr_elevator:
                         doorpage = DOORWALL+5;
                         break;
+                default:
+                        doorpage = DOORWALL+1;
+                        break;
         }
 
         {
                 int door_top = cur_ceilz;
-                int dty = (int)(yintercept >> TILESHIFT);
+                int door_bot = cur_floorz;
+                int lift = 0;
                 if (opt_arc && opt_high_ceil && xtile >= 0 && xtile < mapwidth && dty >= 0 && dty < mapheight &&
                     (tileheight[xtile][dty].flags & TH_ARCH_CUTOUT))
                 {
                         int u = (int)((yintercept >> 10) & 63);
                         door_top = cur_ceilz + arch_offset[u];
                 }
+                if (dsp == CELL_DOOR_TOP)
+                {
+                        lift = (int)(((long)(doorposition[doornum] + 1L) * (long)TILE_UNIT_HEIGHT) >> 16);
+                        door_bot = cur_floorz + lift;
+                }
                 col_dark_room = IsCellDark(xtile - xtilestep, dty);
-                DrawWallSlice(pixx, cur_floorz, door_top, wh, Pages+(doorpage<<12)+texture, col_ytop, col_ybot);
+                DrawDoorLeafSlice(dsp, doorpage, texture, door_bot, door_top, wh, lift);
                 col_dark_room = false;
+                if (lift > 0)
+                {
+                        int y_bot_door = viewheight / 2 - (int)(((long)(door_bot - cur_viewz) * (long)wh) / 256L);
+                        if (y_bot_door > col_ytop)
+                                col_ytop = y_bot_door;
+                        col_topdoor_wh[pixx] = wh;
+                        col_topdoor_y[pixx] = (short)((y_bot_door < 0) ? 0 : y_bot_door);
+                }
         }
         return wh;
 }
@@ -3365,7 +3661,7 @@ static void DrawTexturedFloor(void)
                         byte *cur_ftex = area_ftex[def_area];
                         byte *cur_slut = area_dark[def_area] ? dark_slut : lit_slut;
 
-                        if (y >= span_max_floor_y)
+                        if (y >= span_max_floor_y && y < span_min_floor_cap)
                         {
                                 EMIT_PLANE_SPAN(dst, row_bytes, wx, wy);
                         }
@@ -3376,7 +3672,7 @@ static void DrawTexturedFloor(void)
                                 int x0, len;
                                 while (xcur < row_bytes)
                                 {
-                                        while (xcur < row_bytes && col_floor_y0[px] > y)
+                                        while (xcur < row_bytes && (col_floor_y0[px] > y || y >= col_floor_cap[px]))
                                         {
                                                 xcur++;
                                                 px += 4;
@@ -3384,7 +3680,7 @@ static void DrawTexturedFloor(void)
                                         if (xcur >= row_bytes)
                                                 break;
                                         x0 = xcur;
-                                        while (xcur < row_bytes && col_floor_y0[px] <= y)
+                                        while (xcur < row_bytes && col_floor_y0[px] <= y && y < col_floor_cap[px])
                                         {
                                                 xcur++;
                                                 px += 4;
@@ -3535,6 +3831,10 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
                                                                         y_lo = scrstarty;
                                                                         if(y_hi < 0) y_hi = 0;
                                                                         if(y_lo > viewheight) y_lo = viewheight;
+                                                                        if(col_topdoor_wh[lpix]>(int)height && y_hi < col_topdoor_y[lpix])
+                                                                                y_hi = col_topdoor_y[lpix];
+                                                                        if(col_botdoor_wh[lpix]>(int)height && y_lo > col_botdoor_y[lpix])
+                                                                                y_lo = col_botdoor_y[lpix];
                                                                         if(y_hi < y_lo)
                                                                         {
                                                                                 vmem = vbuf + y_hi * 80 + (lpix >> 2);
@@ -3567,12 +3867,28 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
 #endif
                                                                         if(scrstarty<0) scrstarty=0;
                                                                         if(screndy>viewheight) screndy=viewheight,j=endy;
-
-                                                                        while(scrstarty<screndy)
                                                                         {
-                                                                                *vmem=col;
-                                                                                vmem+=80;
-                                                                                scrstarty++;
+                                                                                int draw_end = screndy;
+                                                                                if(col_botdoor_wh[lpix]>(int)height && draw_end > col_botdoor_y[lpix])
+                                                                                        draw_end = col_botdoor_y[lpix];
+                                                                                if(col_topdoor_wh[lpix]>(int)height)
+                                                                                {
+                                                                                        int clip_y = col_topdoor_y[lpix];
+                                                                                        int y_skip_to = (draw_end < clip_y) ? draw_end : clip_y;
+                                                                                        if(scrstarty < y_skip_to)
+                                                                                        {
+                                                                                                vmem += (y_skip_to - scrstarty) * 80;
+                                                                                                scrstarty = y_skip_to;
+                                                                                        }
+                                                                                }
+                                                                                while(scrstarty<draw_end)
+                                                                                {
+                                                                                        *vmem=col;
+                                                                                        vmem+=80;
+                                                                                        scrstarty++;
+                                                                                }
+                                                                                if(scrstarty < screndy)
+                                                                                        vmem += (screndy - scrstarty) * 80;
                                                                         }
                                                                 }
                                                         }
@@ -3938,6 +4254,7 @@ void AsmRefresh()
     span_min_ceil_cov_y = span_half_h;
     span_min_floor_y = viewheight;
     span_max_floor_y = span_half_h;
+    span_min_floor_cap = viewheight;
     span_ceil_ci_mask = 0;
     span_ceil_max_y[0] = -1;
     span_ceil_max_y[1] = -1;
@@ -3952,6 +4269,8 @@ void AsmRefresh()
         col_uncov_top = 0;
         col_ceil_cnt[pixx] = 0;
         col_floor_y0[pixx] = (short)span_half_h;
+        col_floor_cap[pixx] = (short)viewheight;
+        col_ceil_cap[pixx] = (short)span_half_h;
 
         if (focaltx >= 0 && focaltx < mapwidth && focalty >= 0 && focalty < mapheight &&
             (tilemap[focaltx][focalty] == 0 || (tilemap[focaltx][focalty] & 0x80)))
@@ -3970,6 +4289,10 @@ void AsmRefresh()
         col_ytop   = 0;
         col_ybot   = viewheight - 1;
         hit_door_arch = 0;
+        col_topdoor_wh[pixx] = 0;
+        col_topdoor_y[pixx] = 0;
+        col_botdoor_wh[pixx] = 0;
+        col_botdoor_y[pixx] = viewheight;
         if(angl<0) angl+=FINEANGLES;
         if(angl>=3600) angl-=FINEANGLES;
         if(angl<900)
@@ -4046,6 +4369,35 @@ void AsmRefresh()
 		  }
 #endif
 
+        if (focaltx >= 0 && focaltx < mapwidth && focalty >= 0 && focalty < mapheight)
+        {
+            int start_d = -1;
+            if (swing_adj[focaltx][focalty])
+                start_d = swing_adj[focaltx][focalty] - 1;
+            else if ((tilemap[focaltx][focalty] & 0x80) &&
+                     tileheight[focaltx][focalty].special == CELL_DOOR_SWING &&
+                     doorposition[tilemap[focaltx][focalty] & 0x7f] > 0)
+                start_d = tilemap[focaltx][focalty] & 0x7f;
+            if (start_d >= 0)
+            {
+                long ox, oy;
+                int tex_u;
+                boolean use_vert_s;
+                long ay = (ystep < 0) ? -ystep : ystep;
+                double rdx = (ay <= 65536L) ? (double)xtilestep * 65536.0 : (double)xstep;
+                double rdy = (ay <= 65536L) ? (double)ystep : (double)ytilestep * 65536.0;
+                if (DoorSwingRayTestDir(focaltx, focalty, start_d, viewx, viewy, rdx, rdy,
+                                        &ox, &oy, &tex_u, &use_vert_s))
+                {
+                    if (DrawSwingDoorSlice(start_d, focaltx, focalty, ox, oy, tex_u, use_vert_s))
+                    {
+                        FinalizeColSpan(pixx);
+                        continue;
+                    }
+                }
+            }
+        }
+
         do
         {
             if(ytilestep==-1 && *((short *)&yintercept+1)<=ytile) goto horizentry;
@@ -4100,22 +4452,88 @@ vertentry:
                     ray_x = bnd_x;
                     ray_y = bnd_y;
                 }
+                if (tilehit == 0 && xtile >= 0 && xtile < mapwidth && ray_ty >= 0 && ray_ty < mapheight &&
+                    swing_adj[xtile][ray_ty])
+                {
+                    long ox, oy;
+                    int tex_u;
+                    boolean use_vert_s;
+                    int sd = swing_adj[xtile][ray_ty] - 1;
+                    if (DoorSwingRayTest(xtile, ray_ty, sd, ray_x, ray_y, &ox, &oy, &tex_u, &use_vert_s))
+                    {
+                        if (DrawSwingDoorSlice(sd, xtile - xtilestep, ray_ty, ox, oy, tex_u, use_vert_s))
+                            break;
+                    }
+                }
             }
             if(tilehit)
             {
                 if(tilehit&0x80)
                 {
-                    long yintbuf=yintercept+(ystep>>1);
-                    if(*((word *)&yintbuf+1)!=*((word *)&yintercept+1))
-                        goto passvert;
-                    if((word)yintbuf<doorposition[tilehit&0x7f])
-                        goto passvert;
-                    yintercept=yintbuf;
-                    xintercept=(xtile<<TILESHIFT)|0x8000;
-                    DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
-                    ray_x = xintercept;
-                    ray_y = yintercept;
-                    HitVertDoor();
+                    int dnum = tilehit & 0x7f;
+                    int dty_hit = *((word *)&yintercept + 1);
+                    byte dsp = (xtile >= 0 && xtile < mapwidth && dty_hit >= 0 && dty_hit < mapheight)
+                               ? tileheight[xtile][dty_hit].special : (byte)CELL_ARCHWAY;
+                    if (dsp == CELL_DOOR_SWING)
+                    {
+                        long ox, oy;
+                        int tex_u;
+                        boolean use_vert_s;
+                        if (!DoorSwingRayTest(xtile, dty_hit, dnum, ray_x, ray_y, &ox, &oy, &tex_u, &use_vert_s))
+                            goto passvert;
+                        DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, ox, oy);
+                        if (!DrawSwingDoorSlice(dnum, xtile - xtilestep, dty_hit, ox, oy, tex_u, use_vert_s))
+                            goto passvert;
+                    }
+                    else if (dsp == CELL_DOOR_TOP)
+                    {
+                        long yintbuf = yintercept + (ystep >> 1);
+                        long old_x = xintercept, old_y = yintercept;
+                        if (*((word *)&yintbuf + 1) != *((word *)&yintercept + 1))
+                            goto passvert;
+                        yintercept = yintbuf;
+                        xintercept = (xtile << TILESHIFT) | 0x8000;
+                        DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
+                        ray_x = xintercept;
+                        ray_y = yintercept;
+                        HitVertDoor();
+                        if (doorposition[dnum] > 0 && col_ytop <= col_ybot)
+                        {
+                            xintercept = old_x;
+                            yintercept = old_y;
+                            goto passvert;
+                        }
+                    }
+                    else if (dsp == CELL_DOOR_SPLIT)
+                    {
+                        long yintbuf = yintercept + (ystep >> 1);
+                        word half_open = doorposition[dnum] >> 1;
+                        word u_hit = (word)yintbuf;
+                        if (*((word *)&yintbuf + 1) != *((word *)&yintercept + 1))
+                            goto passvert;
+                        if (half_open > 0 && u_hit >= (word)(0x8000u - half_open) && u_hit < (word)(0x8000u + half_open))
+                            goto passvert;
+                        yintercept = yintbuf;
+                        xintercept = (xtile << TILESHIFT) | 0x8000;
+                        DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
+                        ray_x = xintercept;
+                        ray_y = yintercept;
+                        HitVertDoor();
+                    }
+                    else
+                    {
+                        long yintbuf=yintercept+(ystep>>1);
+                        if(*((word *)&yintbuf+1)!=*((word *)&yintercept+1))
+                            goto passvert;
+                        if((word)yintbuf<doorposition[dnum])
+                            goto passvert;
+                        yintercept=yintbuf;
+                        xintercept=(xtile<<TILESHIFT)|0x8000;
+                        DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
+                        ray_x = xintercept;
+                        ray_y = yintercept;
+                        HitVertDoor();
+                    }
                 }
                 else
                 {
@@ -4339,22 +4757,88 @@ horizentry:
                     ray_x = bnd_x;
                     ray_y = bnd_y;
                 }
+                if (tilehit == 0 && ray_tx >= 0 && ray_tx < mapwidth && ytile >= 0 && ytile < mapheight &&
+                    swing_adj[ray_tx][ytile])
+                {
+                    long ox, oy;
+                    int tex_u;
+                    boolean use_vert_s;
+                    int sd = swing_adj[ray_tx][ytile] - 1;
+                    if (DoorSwingRayTest(ray_tx, ytile, sd, ray_x, ray_y, &ox, &oy, &tex_u, &use_vert_s))
+                    {
+                        if (DrawSwingDoorSlice(sd, ray_tx, ytile - ytilestep, ox, oy, tex_u, use_vert_s))
+                            break;
+                    }
+                }
             }
             if(tilehit)
             {
                 if(tilehit&0x80)
                 {
-                    long xintbuf=xintercept+(xstep>>1);
-                    if(*((word *)&xintbuf+1)!=*((word *)&xintercept+1))
-                        goto passhoriz;
-                    if((word)xintbuf<doorposition[tilehit&0x7f])
-                        goto passhoriz;
-                    xintercept=xintbuf;
-                    yintercept=(ytile<<TILESHIFT)+0x8000;
-                    DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
-                    ray_x = xintercept;
-                    ray_y = yintercept;
-                    HitHorizDoor();
+                    int dnum = tilehit & 0x7f;
+                    int dtx_hit = *((word *)&xintercept + 1);
+                    byte dsp = (dtx_hit >= 0 && dtx_hit < mapwidth && ytile >= 0 && ytile < mapheight)
+                               ? tileheight[dtx_hit][ytile].special : (byte)CELL_ARCHWAY;
+                    if (dsp == CELL_DOOR_SWING)
+                    {
+                        long ox, oy;
+                        int tex_u;
+                        boolean use_vert_s;
+                        if (!DoorSwingRayTest(dtx_hit, ytile, dnum, ray_x, ray_y, &ox, &oy, &tex_u, &use_vert_s))
+                            goto passhoriz;
+                        DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, ox, oy);
+                        if (!DrawSwingDoorSlice(dnum, dtx_hit, ytile - ytilestep, ox, oy, tex_u, use_vert_s))
+                            goto passhoriz;
+                    }
+                    else if (dsp == CELL_DOOR_TOP)
+                    {
+                        long xintbuf = xintercept + (xstep >> 1);
+                        long old_x = xintercept, old_y = yintercept;
+                        if (*((word *)&xintbuf + 1) != *((word *)&xintercept + 1))
+                            goto passhoriz;
+                        xintercept = xintbuf;
+                        yintercept = (ytile << TILESHIFT) + 0x8000;
+                        DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
+                        ray_x = xintercept;
+                        ray_y = yintercept;
+                        HitHorizDoor();
+                        if (doorposition[dnum] > 0 && col_ytop <= col_ybot)
+                        {
+                            xintercept = old_x;
+                            yintercept = old_y;
+                            goto passhoriz;
+                        }
+                    }
+                    else if (dsp == CELL_DOOR_SPLIT)
+                    {
+                        long xintbuf = xintercept + (xstep >> 1);
+                        word half_open = doorposition[dnum] >> 1;
+                        word u_hit = (word)xintbuf;
+                        if (*((word *)&xintbuf + 1) != *((word *)&xintercept + 1))
+                            goto passhoriz;
+                        if (half_open > 0 && u_hit >= (word)(0x8000u - half_open) && u_hit < (word)(0x8000u + half_open))
+                            goto passhoriz;
+                        xintercept = xintbuf;
+                        yintercept = (ytile << TILESHIFT) + 0x8000;
+                        DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
+                        ray_x = xintercept;
+                        ray_y = yintercept;
+                        HitHorizDoor();
+                    }
+                    else
+                    {
+                        long xintbuf=xintercept+(xstep>>1);
+                        if(*((word *)&xintbuf+1)!=*((word *)&xintercept+1))
+                            goto passhoriz;
+                        if((word)xintbuf<doorposition[dnum])
+                            goto passhoriz;
+                        xintercept=xintbuf;
+                        yintercept=(ytile<<TILESHIFT)+0x8000;
+                        DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, xintercept, yintercept);
+                        ray_x = xintercept;
+                        ray_y = yintercept;
+                        HitHorizDoor();
+                    }
                 }
                 else
                 {

@@ -275,6 +275,9 @@ short                   doornum;
 
 word doorposition[MAXDOORS];            // leading edge of door 0=closed
                                                                                 // 0xffff = fully open
+signed char doorswingdir[MAXDOORS];
+byte dooredge[MAXDOORS];
+byte swing_adj[MAPSIZE][MAPSIZE];
 
 byte            areaconnect[NUMAREAS][NUMAREAS];
 
@@ -337,6 +340,9 @@ void InitDoorList (void)
 {
         memset (areabyplayer,0,sizeof(areabyplayer));
         memset (areaconnect,0,sizeof(areaconnect));
+        memset (doorswingdir,0,sizeof(doorswingdir));
+        memset (dooredge,0,sizeof(dooredge));
+        memset (swing_adj,0,sizeof(swing_adj));
 
         lastdoorobj = &doorobjlist[0];
         doornum = 0;
@@ -364,6 +370,7 @@ void SpawnDoor (int tilex, int tiley, boolean vertical, int lock)
         lastdoorobj->vertical = vertical;
         lastdoorobj->lock = lock;
         lastdoorobj->action = dr_closed;
+        doorswingdir[doornum] = 0;
 
         actorat[tilex][tiley] = (objtype *) (doornum | 0x80);   // consider it a solid wall
 
@@ -405,7 +412,35 @@ void OpenDoor (int door)
         if (doorobjlist[door].action == dr_open)
                 doorobjlist[door].ticcount = 0;                 // reset open time
         else
+        {
+                int dtx = doorobjlist[door].tilex;
+                int dty = doorobjlist[door].tiley;
+                if (tileheight[dtx][dty].special == CELL_DOOR_SWING)
+                {
+                        if (doorswingdir[door] == 0 && player)
+                        {
+                                if (doorobjlist[door].vertical)
+                                {
+                                        long cx = ((long)dtx << TILESHIFT) + 0x8000L;
+                                        doorswingdir[door] = (player->x < cx) ? 1 : -1;
+                                }
+                                else
+                                {
+                                        long cy = ((long)dty << TILESHIFT) + 0x8000L;
+                                        doorswingdir[door] = (player->y < cy) ? 1 : -1;
+                                }
+                        }
+                        if ((dooredge[door] == 0 && doorswingdir[door] < 0) ||
+                            (dooredge[door] == 1 && doorswingdir[door] > 0))
+                        {
+                                int ax = doorobjlist[door].vertical ? (dtx + doorswingdir[door]) : dtx;
+                                int ay = doorobjlist[door].vertical ? dty : (dty + doorswingdir[door]);
+                                if (ax >= 0 && ax < mapwidth && ay >= 0 && ay < mapheight)
+                                        swing_adj[ax][ay] = (byte)(door + 1);
+                        }
+                }
                 doorobjlist[door].action = dr_opening;  // start it opening
+        }
 }
 
 
@@ -598,6 +633,14 @@ void DoorOpening (int door)
 // slide the door by an adaptive amount
 //
         position += tics<<10;
+        {
+                int dtx = doorobjlist[door].tilex;
+                int dty = doorobjlist[door].tiley;
+                byte dsp = tileheight[dtx][dty].special;
+                if ((dsp == CELL_DOOR_TOP && position >= 0xa000L) ||
+                    (dsp == CELL_DOOR_SWING && position >= 0xc000L))
+                        actorat[dtx][dty] = 0;
+        }
         if (position >= 0xffff)
         {
         //
@@ -652,6 +695,14 @@ void DoorClosing (int door)
                 position = 0;
 
                 doorobjlist[door].action = dr_closed;
+                if (doorswingdir[door] != 0)
+                {
+                        int ax = doorobjlist[door].vertical ? (tilex + doorswingdir[door]) : tilex;
+                        int ay = doorobjlist[door].vertical ? tiley : (tiley + doorswingdir[door]);
+                        if (ax >= 0 && ax < mapwidth && ay >= 0 && ay < mapheight &&
+                            swing_adj[ax][ay] == (byte)(door + 1))
+                                swing_adj[ax][ay] = 0;
+                }
 
                 map = mapsegs[0] + (doorobjlist[door].tiley<<mapshift) + doorobjlist[door].tilex;
 

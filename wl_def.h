@@ -1016,7 +1016,10 @@ typedef enum
         CELL_ARCHWAY,           // 1-tile passage with semicircular arch cutout
         CELL_STAIRS,            // reserved: stepped floor elevation
         CELL_SLOPE,             // reserved: inclined floor/ceiling plane
-        CELL_PILLAR             // reserved: central column / obstacle
+        CELL_PILLAR,            // central column / obstacle
+        CELL_DOOR_TOP,          // Doom-style door sliding upward
+        CELL_DOOR_SPLIT,        // bi-parting door sliding left & right
+        CELL_DOOR_SWING         // hinged wooden door swinging outward in 1x1
 } specialcell_t;
 
 typedef struct
@@ -1032,6 +1035,7 @@ extern  tileheight_t    tileheight[MAPSIZE][MAPSIZE];
 extern  byte            tilefillet[MAPSIZE][MAPSIZE];
 extern  boolean         area_has_lamp[NUMAREAS];
 extern  int             area_floor_tex[NUMAREAS];
+extern  int             area_dom_wall[NUMAREAS];
 extern  boolean         opt_edge_control;
 extern  boolean         opt_arc;
 extern  boolean         opt_planes;
@@ -1040,6 +1044,7 @@ extern  boolean         opt_floors;
 extern  boolean         opt_high_ceil;
 extern  int             opt_vault;
 void    InitTileHeights (void);
+byte    PlainWallTile (byte wt);
 
 extern  objtype         *player;
 
@@ -1062,6 +1067,9 @@ extern  statobj_t *laststatobj;
 extern  objtype         *newobj,*killerobj;
 extern  doorobj_t       doorobjlist[MAXDOORS];
 extern  doorobj_t *lastdoorobj;
+extern  signed char     doorswingdir[MAXDOORS];
+extern  byte            dooredge[MAXDOORS];
+extern  byte            swing_adj[MAPSIZE][MAPSIZE];
 extern  int godmode;
 
 extern  boolean         demorecord,demoplayback;

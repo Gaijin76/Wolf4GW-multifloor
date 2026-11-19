@@ -1496,6 +1496,211 @@ static int PickArchTextureHoriz(int nx, int ny)
    return horizwall[1];
 }
 
+static boolean ComputeRadialFilletAt(long cx, long cy, double R, long hitx, long hity, long *outx, long *outy);
+static int CalcHeightAtPoint(long ox, long oy);
+
+static void ElbowRadialTex(long sx, long sy, long cx, long cy, int *out_r, int *out_v, boolean *out_use_x)
+{
+   long dx_w = sx - cx;
+   long dy_w = sy - cy;
+   long sum;
+   int dx64, dy64, r;
+
+   if(dx_w < 0) dx_w = -dx_w;
+   if(dy_w < 0) dy_w = -dy_w;
+   dx64 = (int)((dx_w + 512L) >> 10);
+   dy64 = (int)((dy_w + 512L) >> 10);
+   if(dx64 > 80) dx64 = 80;
+   if(dy64 > 80) dy64 = 80;
+   r = sqrt_lut[dx64][dy64];
+   if(r > 63) r = 63;
+   sum = dx_w + dy_w;
+   *out_r = r;
+   *out_v = (sum > 0) ? (int)((dy_w * 63L) / sum) : 0;
+   *out_use_x = (dx_w >= dy_w);
+}
+
+static void DrawElbowVault(int tx, int ty, long x0, long y0, long x1, long y1)
+{
+   byte f = tilefillet[tx][ty];
+   long cx = (long)tx << TILESHIFT;
+   long cy = (long)ty << TILESHIFT;
+   int wx, wy, wpic_x, wpic_y;
+   long fx, fy, dx, dy, dist0, dist1, ddist, step_wx, step_wy, step_dist, cur_wx, cur_wy, dist;
+   int shift, steps, k, half_vh;
+   int prev_r, prev_v_tex, prev_z_v, prev_y_v;
+   boolean prev_use_x;
+   boolean hit_curved = false;
+   boolean vault_dark = IsCellDark(tx, ty);
+
+   if(!fast_luts_built)
+      BuildFastMathLUTs();
+   else if(wh_lut_hn != heightnumerator)
+      BuildWhLUT();
+   if(vault_dark && !wall_shade_built)
+      BuildWallShadeLUT();
+
+   if(f & FILLET_NW)      { cx += TILEGLOBAL; cy += TILEGLOBAL; }
+   else if(f & FILLET_NE) { cy += TILEGLOBAL; }
+   else if(f & FILLET_SW) { cx += TILEGLOBAL; }
+
+   if(opt_edge_control && ComputeRadialFilletAt(cx, cy, 65536.0, x1, y1, &fx, &fy))
+   {
+      x1 = fx;
+      y1 = fy;
+      hit_curved = true;
+   }
+
+   wx = (f & (FILLET_NW | FILLET_SW)) ? (tx - 1) : (tx + 1);
+   wy = (f & (FILLET_NW | FILLET_NE)) ? (ty - 1) : (ty + 1);
+   wpic_x = (wx >= 0 && wx < mapwidth && tilemap[wx][ty] != 0 && !(tilemap[wx][ty] & 0x80))
+            ? vertwall[PlainWallTile(tilemap[wx][ty] & 63)] : PickArchTextureVert(wx, ty);
+   wpic_y = (wy >= 0 && wy < mapheight && tilemap[tx][wy] != 0 && !(tilemap[tx][wy] & 0x80))
+            ? horizwall[PlainWallTile(tilemap[tx][wy] & 63)] : PickArchTextureHoriz(tx, wy);
+
+   dx = x1 - x0;
+   dy = y1 - y0;
+   dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
+   dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
+   ddist = dist1 - dist0;
+   if(ddist <= 0)
+      return;
+
+   half_vh = viewheight >> 1;
+   shift = (dist0 > 131072L) ? 3 : 4;
+   steps = 1 << shift;
+   step_wx = dx / steps;
+   step_wy = dy / steps;
+   step_dist = ddist >> shift;
+   cur_wx = x0;
+   cur_wy = y0;
+   dist = dist0 + step_dist;
+
+   ElbowRadialTex(x0, y0, cx, cy, &prev_r, &prev_v_tex, &prev_use_x);
+   prev_z_v = cur_ceilz + arch_offset[prev_r];
+   prev_y_v = -20000;
+   if(dist0 >= 1024L)
+   {
+      unsigned long d9 = (unsigned long)(dist0 >> 9);
+      int wh0 = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
+      if(wh0 <= 0) wh0 = 800;
+      prev_y_v = half_vh - (int)(((long)(prev_z_v - cur_viewz) * (long)wh0) / 256L);
+   }
+
+   for(k = 1; k <= steps; k++, dist += step_dist)
+   {
+      unsigned long d9;
+      int wh, r, v_tex, z_v, y_v, y_end, wpic;
+      boolean use_x;
+      long sx, sy, sdist;
+      byte *vmem;
+
+      cur_wx += step_wx;
+      cur_wy += step_wy;
+      sx = (k == steps) ? x1 : cur_wx;
+      sy = (k == steps) ? y1 : cur_wy;
+      sdist = (k == steps) ? dist1 : dist;
+
+      ElbowRadialTex(sx, sy, cx, cy, &r, &v_tex, &use_x);
+      if(k == steps && hit_curved)
+         r = 63;
+      z_v = cur_ceilz + arch_offset[r];
+
+      if(sdist < 1024L)
+      {
+         prev_r = r;
+         prev_v_tex = v_tex;
+         prev_z_v = z_v;
+         continue;
+      }
+
+      if(k == steps && hit_curved)
+         wh = CalcHeightAtPoint(x1, y1);
+      else
+      {
+         d9 = (unsigned long)(sdist >> 9);
+         wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
+         if(wh <= 0) wh = 800;
+      }
+      y_v = half_vh - (int)(((long)(z_v - cur_viewz) * (long)wh) / 256L);
+
+      if(y_v > col_ytop)
+      {
+         int span = y_v - col_ytop;
+         int p_zv = prev_z_v;
+         int p_vt = prev_v_tex;
+         long inv_s, z_step, v_step, z_fp, v_fp;
+         int fog_s = CalcFogShadeLevel(wh);
+         byte *slut = NULL;
+         byte *tex_base;
+         if(prev_y_v < col_ytop && prev_y_v > -10000)
+         {
+            int full_s = y_v - prev_y_v;
+            if(full_s > span && full_s > 0)
+            {
+               long adj = (long)(col_ytop - prev_y_v);
+               p_zv += (int)(((long)(z_v - prev_z_v) * adj) / (long)full_s);
+               p_vt += (int)(((long)(v_tex - prev_v_tex) * adj) / (long)full_s);
+            }
+         }
+         inv_s = (span < 512) ? inv_span_lut[span] : (65536L / (long)span);
+         z_step = (long)(z_v - p_zv) * inv_s;
+         v_step = (long)(v_tex - p_vt) * inv_s;
+         z_fp = ((long)p_zv << 16) + 0x8000L;
+         v_fp = ((long)p_vt << 16) + 0x8000L;
+         if(fog_s >= 0)
+         {
+            if(!wall_shade_built)
+               BuildWallShadeLUT();
+            slut = vault_dark ? dark_wall_shade_lut[fog_s] : wall_shade_lut[fog_s];
+         }
+         wpic = use_x ? wpic_x : wpic_y;
+         y_end = (y_v - 1 < col_ybot) ? (y_v - 1) : col_ybot;
+         vmem = vbuf + col_ytop * 80 + (pixx >> 2);
+         tex_base = Pages + (wpic << 12);
+#ifdef USE_ASM
+         {
+            int cnt = y_end - col_ytop + 1;
+            if(cnt > 0)
+            {
+               int mode = (r >= 32) ? 1 : 2;
+               MarkColDrawnSpan(pixx, col_ytop, y_end);
+               AsmDrawVaultSpan(vmem, cnt, z_fp, z_step, v_fp, v_step, tex_base,
+                                slut ? slut : (vault_dark ? half_bright_lut : ident_lut), mode);
+               col_ytop += cnt;
+            }
+         }
+#else
+         if(col_ytop <= y_end)
+            MarkColDrawnSpan(pixx, col_ytop, y_end);
+         while(col_ytop <= y_end)
+         {
+            int z_interp = (int)(z_fp >> 16);
+            int v_interp = (int)(v_fp >> 16);
+            int v_col = (r < 32) ? (63 - (v_interp & 63)) : (v_interp & 63);
+            byte pcol = (tex_base + (v_col << 6))[WallTexRow(z_interp, TILE_UNIT_HEIGHT * 2)];
+            if(slut)
+               pcol = slut[pcol];
+            else if(vault_dark)
+               pcol = half_bright_lut[pcol];
+            *vmem = pcol;
+            vmem += 80;
+            col_ytop++;
+            z_fp += z_step;
+            v_fp += v_step;
+         }
+#endif
+         if(col_ytop > col_ybot)
+            break;
+      }
+
+      prev_r = r;
+      prev_v_tex = v_tex;
+      prev_z_v = z_v;
+      prev_y_v = y_v;
+   }
+}
+
 static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
 {
    boolean ns_corridor, ew_corridor;
@@ -1517,6 +1722,11 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
    }
    if(col_ytop > col_ybot)
       return;
+   if(tileheight[tx][ty].special == CELL_FULL90 && tilefillet[tx][ty])
+   {
+      DrawElbowVault(tx, ty, x0, y0, x1, y1);
+      return;
+   }
 
    ns_corridor = (tx > 0 && tx < mapwidth - 1 &&
                   tilemap[tx - 1][ty] != 0 && !(tilemap[tx - 1][ty] & 0x80) && tilemap[tx - 1][ty] != 64 &&
@@ -1840,39 +2050,63 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 }
 
 
-static void ApplyRadialFillet(long cx, long cy, double R)
+static boolean ComputeRadialFilletAt(long cx, long cy, double R, long hitx, long hity, long *outx, long *outy)
 {
-   double dx = (double)(xintercept - cx);
-   double dy = (double)(yintercept - cy);
+   double dx = (double)(hitx - cx);
+   double dy = (double)(hity - cy);
    double dist = sqrt(dx * dx + dy * dy);
-   PROF_SCOPE(PROF_RADIAL_FILLET);
-
    if(dist > R)
    {
-      double vx = (double)(xintercept - viewx);
-      double vy = (double)(yintercept - viewy);
+      double vx = (double)(hitx - viewx);
+      double vy = (double)(hity - viewy);
       double px = (double)(viewx - cx);
       double py = (double)(viewy - cy);
       double a = vx * vx + vy * vy;
       double b = px * vx + py * vy;
       double c = px * px + py * py - R * R;
       double disc = b * b - a * c;
-
       if(a > 0.0 && disc >= 0.0)
       {
          double u = (-b + sqrt(disc)) / a;
          if(u > 0.0 && u < 1.0)
          {
-            xintercept = viewx + (long)(u * vx);
-            yintercept = viewy + (long)(u * vy);
-            return;
+            *outx = viewx + (long)(u * vx);
+            *outy = viewy + (long)(u * vy);
+            return true;
          }
       }
       {
          double s = R / dist;
-         xintercept = cx + (long)(dx * s);
-         yintercept = cy + (long)(dy * s);
+         *outx = cx + (long)(dx * s);
+         *outy = cy + (long)(dy * s);
+         return true;
       }
+   }
+   *outx = hitx;
+   *outy = hity;
+   return false;
+}
+
+static int CalcHeightAtPoint(long ox, long oy)
+{
+   long old_x = xintercept, old_y = yintercept;
+   int wh;
+   xintercept = ox;
+   yintercept = oy;
+   wh = CalcHeight();
+   xintercept = old_x;
+   yintercept = old_y;
+   return (wh <= 0) ? 800 : wh;
+}
+
+static void ApplyRadialFillet(long cx, long cy, double R)
+{
+   long ox, oy;
+   PROF_SCOPE(PROF_RADIAL_FILLET);
+   if(ComputeRadialFilletAt(cx, cy, R, xintercept, yintercept, &ox, &oy))
+   {
+      xintercept = ox;
+      yintercept = oy;
    }
 }
 

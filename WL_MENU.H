@@ -155,6 +155,8 @@ void EnterCtrlData(int index,CustomCtrls *cust,void (*DrawRtn)(int),void (*Print
 
 void DrawMainMenu(void);
 void DrawSoundMenu(void);
+void DrawGfxMenu(void);
+int  CP_Graphics(int);
 void DrawLoadSaveScreen(int loadsave);
 void DrawNewEpisode(void);
 void DrawNewGame(void);

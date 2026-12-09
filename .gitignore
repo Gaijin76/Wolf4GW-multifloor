@@ -1,0 +1,47 @@
+# Copyrighted game data & user saves (Wolfenstein 3D / Spear of Destiny)
+*.wl1
+*.WL1
+*.wl3
+*.WL3
+*.wl6
+*.WL6
+*.sod
+*.SOD
+*.sdm
+*.SDM
+CONFIG.*
+config.*
+SAVEGAM*.*
+savegam*.*
+PROFILE.TXT
+profile.txt
+wolfdc/
+dosbox.conf
+Wolfenstein3D1.4.exe
+SpearOfDestiny.exe
+
+# Open Watcom / DOS build artifacts
+*.obj
+*.OBJ
+*.o
+*.err
+*.ERR
+*.lnk
+*.LNK
+*.rsp
+*.RSP
+*.map
+*.MAP
+*.sym
+*.SYM
+*.bak
+*.EXE
+*.exe
+WOLF3D.EXE
+WOLF3DA.EXE
+wolf3d.exe
+wolf3da.exe
+
+# Release staging directory & archives
+release/
+*.zip

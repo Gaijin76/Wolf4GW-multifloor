@@ -160,12 +160,12 @@ typedef	struct		{
 									joyMultXH,joyMultYH;
 					} JoystickDef;
 // Global variables
-extern	boolean		Keyboard[],
-					JoysPresent[];
+extern	volatile boolean	Keyboard[];
+extern	boolean		JoysPresent[];
 extern	boolean		MousePresent;
 extern	boolean		Paused;
-extern	char		LastASCII;
-extern	ScanCode	LastScan;
+extern	volatile char		LastASCII;
+extern	volatile ScanCode	LastScan;
 extern	KeyboardDef	KbdDefs;
 extern	JoystickDef	JoyDefs[];
 extern	ControlType	Controls[MaxPlayers];

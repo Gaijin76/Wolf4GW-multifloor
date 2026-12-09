@@ -1,6 +1,6 @@
 // ID_VH.C
 
-#include "wl_def.h"
+#include "WL_DEF.H"
 
 #define	SCREENWIDTH		80
 #define CHARWIDTH		2

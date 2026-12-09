@@ -4,7 +4,7 @@
 #include <mem.h>
 #include <string.h>
 #include <conio.h>
-#include "wl_def.h"
+#include "WL_DEF.H"
 #pragma hdrstop
 
 //

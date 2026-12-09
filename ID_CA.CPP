@@ -14,7 +14,7 @@ loaded into the data segment
 =============================================================================
 */
 
-#include "wl_def.h"
+#include "WL_DEF.H"
 #pragma hdrstop
 
 #pragma warn -pro

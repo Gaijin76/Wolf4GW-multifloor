@@ -36,19 +36,19 @@
 #include "FOREIGN.H"
         
 #ifndef SPEAR
-        #include "audiowl6.h"
+        #include "AUDIOWL6.H"
 #ifdef UPLOAD
-        #include "gfxv_apo.h"
+        #include "GFXV_APO.H"
 #else
 #ifdef GOODTIMES
-        #include "gfxv_wl6.h"
+        #include "GFXV_WL6.H"
 #else
-        #include "gfxv_apo.h"
+        #include "GFXV_APO.H"
 #endif
 #endif
 #else
-        #include "audiosod.h"
-        #include "gfxv_sod.h"
+        #include "AUDIOSOD.H"
+        #include "GFXV_SOD.H"
         #include "F_SPEAR.H"
 #endif
 
@@ -68,12 +68,12 @@ typedef struct
                         Point   ul,lr;
                 } Rect;
 
-#include "id_sd.h"
-#include "id_in.h"
-#include "id_vl.h"
-#include "id_vh.h"
-#include "id_us.h"
-#include "id_ca.h"
+#include "ID_SD.H"
+#include "ID_IN.H"
+#include "ID_VL.H"
+#include "ID_VH.H"
+#include "ID_US.H"
+#include "ID_CA.H"
 
 #include "WL_MENU.H"
 
@@ -993,6 +993,59 @@ extern  byte            tilemap[MAPSIZE][MAPSIZE];      // wall values only
 extern  byte            spotvis[MAPSIZE][MAPSIZE];
 extern  objtype         *actorat[MAPSIZE][MAPSIZE];
 
+// Variable per-tile floor/ceiling heights (64 = 1 standard tile)
+#define TILE_UNIT_HEIGHT 64
+#define TH_ARCH_CUTOUT   0x01   // semicircular arch cutout above 1-tile ceiling
+
+// Concave 90-degree corner fillet bitmask (per open room tile)
+#define FILLET_NW        0x01
+#define FILLET_NE        0x02
+#define FILLET_SW        0x04
+#define FILLET_SE        0x08
+
+// Special cell types (for rooms, corridors, niches, and future RPG geometry)
+typedef enum
+{
+        CELL_NORMAL = 0,        // standard flat-walled tile
+        CELL_FILL90,            // room corner with 90-degree quarter-circle fillet (R=0.5)
+        CELL_FULL90,            // room corner with 90-degree quarter-circle fillet (R=1.0)
+        CELL_BEVEL90,           // convex staircase wall corner with 45-degree bevel (0.25 chord)
+        CELL_QUARTERCOL,        // concave staircase corner with inward quarter-column (R=0.5)
+        CELL_FILL180,           // dead-end corridor/niche with 180-degree rounded apse
+        CELL_NICCHIA,           // dead-end niche with inverse semicircular arch back wall
+        CELL_ARCHWAY,           // 1-tile passage with semicircular arch cutout
+        CELL_STAIRS,            // reserved: stepped floor elevation
+        CELL_SLOPE,             // reserved: inclined floor/ceiling plane
+        CELL_PILLAR,            // central column / obstacle
+        CELL_DOOR_TOP,          // Doom-style door sliding upward
+        CELL_DOOR_SPLIT,        // bi-parting door sliding left & right
+        CELL_DOOR_SWING         // hinged wooden door swinging outward in 1x1
+} specialcell_t;
+
+typedef struct
+{
+        short   floorz;         // floor elevation (0 = base; >0 for stairs/slopes)
+        short   ceilz;          // ceiling elevation (64 = 1 tile, 128 = 2 tiles, etc.)
+        byte    flags;          // reserved for slopes, stair direction, etc.
+        byte    archtex;        // optional wall pic override for architraves/steps
+        byte    special;        // specialcell_t type
+} tileheight_t;
+
+extern  tileheight_t    tileheight[MAPSIZE][MAPSIZE];
+extern  byte            tilefillet[MAPSIZE][MAPSIZE];
+extern  boolean         area_has_lamp[NUMAREAS];
+extern  int             area_floor_tex[NUMAREAS];
+extern  int             area_dom_wall[NUMAREAS];
+extern  boolean         opt_edge_control;
+extern  boolean         opt_arc;
+extern  boolean         opt_planes;
+extern  boolean         opt_room_light;
+extern  boolean         opt_floors;
+extern  boolean         opt_high_ceil;
+extern  int             opt_vault;
+void    InitTileHeights (void);
+byte    PlainWallTile (byte wt);
+
 extern  objtype         *player;
 
 extern unsigned tics;
@@ -1014,6 +1067,9 @@ extern  statobj_t *laststatobj;
 extern  objtype         *newobj,*killerobj;
 extern  doorobj_t       doorobjlist[MAXDOORS];
 extern  doorobj_t *lastdoorobj;
+extern  signed char     doorswingdir[MAXDOORS];
+extern  byte            dooredge[MAXDOORS];
+extern  byte            swing_adj[MAPSIZE][MAPSIZE];
 extern  int godmode;
 
 extern  boolean         demorecord,demoplayback;

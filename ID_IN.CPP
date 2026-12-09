@@ -19,7 +19,7 @@
 
 #include <dos.h>
 #include <i86.h>
-#include "wl_def.h"
+#include "WL_DEF.H"
 
 #define	KeyInt		9	// The keyboard ISR number
 

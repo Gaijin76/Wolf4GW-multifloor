@@ -182,6 +182,22 @@ byte PlainWallTile (byte wt)
 {
         switch (wt & 63)
         {
+#ifdef SPEAR
+        case 3:  case 6:           return 1;
+        case 4:                    return 2;
+        case 7:                    return 5;
+        case 9:                    return 8;
+        case 10: case 11: case 23: return 12;
+        case 14:                   return 15;
+        case 18: case 20:          return 17;
+        case 25:                   return 19;
+        case 24: case 26: case 28: return 27;
+        case 30: case 31: case 32: return 29;
+        case 34: case 36:          return 41;
+        case 37: case 39: case 43: case 49: return 35;
+        case 47:                   return 42;
+        default:                   return (wt & 63);
+#else
         case 3:  case 6:           return 1;
         case 4:                    return 2;
         case 7:                    return 5;
@@ -197,6 +213,7 @@ byte PlainWallTile (byte wt)
         case 47:                   return 42;
         case 52:                   return 13;
         default:                   return (wt & 63);
+#endif
         }
 }
 

@@ -6,8 +6,9 @@ CXX = wpp386
 LD  = wlink
 
 ASMFLAGS = -mf -5r -w4 -e25 -zq
-CXXFLAGS = -w4 -e25 -j -zp1 -zq -od -d2 -5r -bt=dos -mf
-DRAW_CXXFLAGS = -w4 -e25 -j -zp1 -zq -ot -oi -ol -or -5r -bt=dos -mf
+CXXFLAGS = -w4 -e25 -j -zp1 -zq -ot -oi -ol -or -s -5r -bt=dos -mf
+SAFE_CXXFLAGS = -w4 -e25 -j -zp1 -zq -od -5r -bt=dos -mf
+DRAW_CXXFLAGS = -w4 -e25 -j -zp1 -zq -ot -oi -ol -or -oe -s -fp5 -5r -bt=dos -mf
 
 OBJS = ID_US_A.OBJ GAMEPAL.OBJ ID_CA.OBJ ID_IN.OBJ ID_PM.OBJ ID_SD.OBJ &
        ID_US_1.OBJ ID_VH.OBJ ID_VL.OBJ SIGNON.OBJ WL_ACT1.OBJ WL_ACT2.OBJ &
@@ -22,6 +23,12 @@ WOLF3D.EXE: $(OBJS)
 
 WL_DRAW.OBJ: WL_DRAW.CPP
 	$(CXX) WL_DRAW.CPP $(DRAW_CXXFLAGS) -fo=WL_DRAW.OBJ
+
+ID_IN.OBJ: ID_IN.CPP
+	$(CXX) ID_IN.CPP $(SAFE_CXXFLAGS) -fo=ID_IN.OBJ
+
+ID_SD.OBJ: ID_SD.CPP
+	$(CXX) ID_SD.CPP $(SAFE_CXXFLAGS) -fo=ID_SD.OBJ
 
 .ASM.OBJ:
 	$(ASM) $[@ $(ASMFLAGS) -fo=$@

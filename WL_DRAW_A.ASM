@@ -30,22 +30,24 @@ _AsmDrawWallFast proc near
         test    eax, eax
         jnz     @@dw_tall
 
+        not     edx                     ; ~(z_fp) = -1 - z_fp
+        neg     ebp                     ; -z_step -> add edx, ebp == ~(z_fp + z_step)
 @@dw_norm:
         mov     eax, edx
+        add     edx, ebp
         sar     eax, 16
-        not     eax
         and     eax, 63
+        dec     ecx
         mov     al, [esi + eax]
         mov     al, [ebx + eax]
         mov     [edi], al
-        sub     edi, 80
-        add     edx, ebp
-        dec     ecx
+        lea     edi, [edi - 80]
         jnz     @@dw_norm
         jmp     @@dw_done
 
 @@dw_tall:
         mov     eax, edx
+        add     edx, ebp
         sar     eax, 16
         cmp     eax, 63
         je      @@dw_r1
@@ -64,7 +66,6 @@ _AsmDrawWallFast proc near
         mov     al, [ebx + eax]
         mov     [edi], al
         sub     edi, 80
-        add     edx, ebp
         dec     ecx
         jnz     @@dw_tall
 

@@ -10,7 +10,9 @@ An enhanced 32-bit DOS (`DOS/4GW`) fork of **Wolf4GW** built with **Open Watcom 
 - **Multi-Height Rooms & 2-Story Ceilings (`2nd Floor` / `opt_high_ceil`)**:
   - 1-tile-wide straight corridors and 90-degree corridor turns retain classic 1x wall height (`64` units).
   - Multi-tile rooms, intersections, and landings automatically elevate to 2x height (`128` units) with seamless multi-ceiling doorway span clipping (`col_topdoor_y` / `col_botdoor_y`).
-  - **3-Part Tall Column Sprites (`SPR_STAT_7` / `SPR_STAT_48`)**: In high-ceiling rooms, column sprites are split into three clean architectural segments (`ScaleTallColumnShape`, `DecodeSpriteColumn64`, `EmitTallColumnSlice`) — top capital anchored to the ceiling (`0..11`), seamless repeating middle shaft (`20..32`, avoiding duplicate base rings), and bottom base anchored to the floor (`52..63`) — replacing the earlier vertically mirrored double-sprite hack.
+  - **Plain Base Upper Walls (`DrawWallSliceWithUpper` / `PlainWallTile`)**: Above decorated 1st-story walls (flags, banners, eagles, Hitler portraits, signs, blood/moss variants across both Wolfenstein 3D and Spear of Destiny `#ifdef SPEAR`), the upper half (`z >= 64`) and adjacent room vaults automatically render the matching plain base stone/brick/wood texture instead of repeating portraits or banners.
+  - **3-Part Tall Column Sprites (`SPR_STAT_7` / `SPR_STAT_48` + VSWAP Auto-Detection)**: In high-ceiling rooms, column sprites are split into three clean architectural segments (`ScaleTallColumnShape`, `DecodeSpriteColumn64`, `EmitTallColumnSlice`) — top capital anchored to the ceiling (`0..11`), seamless repeating middle shaft (`20..32`, avoiding duplicate base rings), and bottom base anchored to the floor (`52..63`) — replacing the earlier vertically mirrored double-sprite hack.
+  - **Split Ceiling Chandeliers & Hanging Fixtures (`ClassifyStaticSprite`)**: In high-ceiling rooms, ceiling lamps and chandeliers (`SPR_STAT_4`, `SPR_STAT_14`, `SPR_STAT_40` under `#ifdef SPEAR`, plus any non-blocking VSWAP ceiling fixture with a transparent middle gap) automatically split so the upper fixture hangs flush from the ceiling (`ceilz`) while the floor glow/shadow pool stays anchored on the floor (`floorz`). Pure hanging fixtures without a floor shadow (such as kitchen utensils) anchor directly to the ceiling. Both columns and ceiling fixtures also support cached VSWAP geometric auto-detection for Spear Mission Packs (`SD2`/`SD3`) and custom mods.
 - **Curved & Beveled Wall Primitives (`Edge Control` / `opt_edge_control`)**:
   - Concave 90-degree quarter-circle corner fillets (`CELL_FILL90` R=0.5 and `CELL_FULL90` R=1.0).
   - Convex 45-degree staircase bevels (`CELL_BEVEL90`) and inward concave quarter-columns (`CELL_QUARTERCOL`).
@@ -20,7 +22,7 @@ An enhanced 32-bit DOS (`DOS/4GW`) fork of **Wolf4GW** built with **Open Watcom 
   - Single isolated wall tiles in open rooms render as textured cylindrical columns (`CELL_PILLAR`), while adjacent doorway entrances receive flat 1.5x architraves (`ceilz = 96`).
 - **Arches, Barrel Vaults, Toroidal Elbows & Pitched Roofs (`Arc`, `Volta`, `Slate`)**:
   - Semicircular arched doorways (`CELL_ARCHWAY`) rendered over plain undecorated wall textures (`PlainWallTile`).
-  - Semi-cylindrical **Barrel Vaults & Cross Vaults (`Volta`, `opt_vault == 1`)** over corridors and vaulted rooms.
+  - Semi-cylindrical **Barrel Vaults & Cross Vaults (`Volta`, `opt_vault == 1`)** over corridors and vaulted rooms, with exact ceiling-seam boundary interpolation (`d_ceil = 26` for Volta, `32` for Slate), linear vertical texture mapping to `cur_ceilz - 3`, and `PlainWallTile` base textures above decorated walls.
   - **Toroidal Elbow Barrel Vaults** curving continuously around 1-tile 90-degree corridor turns.
   - **Gabled / Pitched Roofs (`Slate`, `opt_vault == 2`)** alternative ceiling geometry.
 
@@ -50,8 +52,8 @@ Replaces `Change View` in the main options menu with a dedicated **Graphics** su
 
 ### 5. Performance Optimizations & Bug Fixes
 - **Continuous 1-Tile Corridor Vault Batching (`WL_DRAW.CPP`)**: Contiguous homogeneous straight 1-tile corridor cells (up to 4 tiles per run) are batched into a single continuous vault span via `DrawOpenTileArchVault` and `FlushCorrVaultRun` (covering both `TH_ARCH_CUTOUT` corridors in `DrawArchVault` and tall vaulted corridors in `DrawRoomVault`), with distance/delta-adaptive stepping to reduce per-column overhead and eliminate tile-boundary seams.
-- **32-bit x86 / 486 Assembly Fast Paths (`WL_DRAW_A.ASM` -> `WOLF3DA.EXE`)**: Hand-tuned flat-model assembly loops (`_AsmDrawWallFast`, `_AsmDrawVaultSpan`, `_AsmDrawPlaneRow`) alongside 486 integer vault/span optimizations in `WL_DRAW.CPP`.
-- **Scoped Compiler Optimizations (`Makefile`, `Makefile.asm`)**: Full `-ot -oi -ol -or` speed optimizations applied specifically to `WL_DRAW.CPP`, keeping `-od` on gameplay/I/O modules to prevent Watcom miscompilation.
+- **32-bit x86 / 486 / Pentium Assembly Fast Paths (`WL_DRAW_A.ASM` -> `WOLF3DA.EXE`)**: Hand-tuned flat-model assembly loops (`_AsmDrawWallFast` with pre-inverted fixed-point stepping and Pentium U/V-pipe instruction pairing, `_AsmDrawVaultSpan`, `_AsmDrawPlaneRow`) alongside 486 integer vault/span optimizations in `WL_DRAW.CPP`.
+- **Release Compiler Optimizations (`Makefile`, `Makefile.asm`)**: Full `-ot -oi -ol -or -s -5r` speed optimizations across gameplay and engine modules, `-oe -fp5` added for `WL_DRAW.CPP`, and safe `-od` retained specifically on `ID_IN.CPP` and `ID_SD.CPP` interrupt/hardware modules.
 - **Sprite Z-Buffer & Save-Overwrite Fixes (`WL_DRAW.CPP`, `ID_IN.CPP`, `ID_IN.H`)**: Resets `wallheight[pixx] = 0` at the start of every rendered column to prevent stale-frame sprite occlusion glitches; marks interrupt-driven keyboard globals (`Keyboard`, `LastScan`, `LastASCII`) as `volatile` with an explicit volatile clear loop.
 
 ---

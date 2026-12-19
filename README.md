@@ -6,10 +6,11 @@ An enhanced 32-bit DOS (`DOS/4GW`) fork of **Wolf4GW** built with **Open Watcom 
 
 ## Key Features (Compared to Upstream Wolf4GW)
 
-### 1. Procedural 2.5D Architectural Raycaster (`WL_GAME.CPP`, `WL_DRAW.CPP`, `wl_def.h`)
+### 1. Procedural 2.5D Architectural Raycaster (`WL_GAME.CPP`, `WL_DRAW.CPP`, `WL_DEF.H`)
 - **Multi-Height Rooms & 2-Story Ceilings (`2nd Floor` / `opt_high_ceil`)**:
   - 1-tile-wide straight corridors and 90-degree corridor turns retain classic 1x wall height (`64` units).
-  - Multi-tile rooms, intersections, and landings automatically elevate to 2x height (`128` units) with seamless multi-ceiling doorway span clipping (`col_topdoor_y` / `col_botdoor_y`) and 2-story sprite pillars (`SPR_STAT_7` / `SPR_STAT_48`).
+  - Multi-tile rooms, intersections, and landings automatically elevate to 2x height (`128` units) with seamless multi-ceiling doorway span clipping (`col_topdoor_y` / `col_botdoor_y`).
+  - **3-Part Tall Column Sprites (`SPR_STAT_7` / `SPR_STAT_48`)**: In high-ceiling rooms, column sprites are split into three clean architectural segments (`ScaleTallColumnShape`, `DecodeSpriteColumn64`, `EmitTallColumnSlice`) — top capital anchored to the ceiling (`0..11`), seamless repeating middle shaft (`20..32`, avoiding duplicate base rings), and bottom base anchored to the floor (`52..63`) — replacing the earlier vertically mirrored double-sprite hack.
 - **Curved & Beveled Wall Primitives (`Edge Control` / `opt_edge_control`)**:
   - Concave 90-degree quarter-circle corner fillets (`CELL_FILL90` R=0.5 and `CELL_FULL90` R=1.0).
   - Convex 45-degree staircase bevels (`CELL_BEVEL90`) and inward concave quarter-columns (`CELL_QUARTERCOL`).
@@ -48,9 +49,10 @@ Replaces `Change View` in the main options menu with a dedicated **Graphics** su
 - `Slate` (gabled/pitched roof geometry)
 
 ### 5. Performance Optimizations & Bug Fixes
+- **Continuous 1-Tile Corridor Vault Batching (`WL_DRAW.CPP`)**: Contiguous homogeneous straight 1-tile corridor cells (up to 4 tiles per run) are batched into a single continuous vault span via `DrawOpenTileArchVault` and `FlushCorrVaultRun` (covering both `TH_ARCH_CUTOUT` corridors in `DrawArchVault` and tall vaulted corridors in `DrawRoomVault`), with distance/delta-adaptive stepping to reduce per-column overhead and eliminate tile-boundary seams.
 - **32-bit x86 / 486 Assembly Fast Paths (`WL_DRAW_A.ASM` -> `WOLF3DA.EXE`)**: Hand-tuned flat-model assembly loops (`_AsmDrawWallFast`, `_AsmDrawVaultSpan`, `_AsmDrawPlaneRow`) alongside 486 integer vault/span optimizations in `WL_DRAW.CPP`.
 - **Scoped Compiler Optimizations (`Makefile`, `Makefile.asm`)**: Full `-ot -oi -ol -or` speed optimizations applied specifically to `WL_DRAW.CPP`, keeping `-od` on gameplay/I/O modules to prevent Watcom miscompilation.
-- **Save-Overwrite Crash/Freeze Fix (`ID_IN.CPP`, `id_in.h`)**: Marked interrupt-driven keyboard globals (`Keyboard`, `LastScan`, `LastASCII`) as `volatile` and replaced `memset` with an explicit volatile clear loop.
+- **Sprite Z-Buffer & Save-Overwrite Fixes (`WL_DRAW.CPP`, `ID_IN.CPP`, `ID_IN.H`)**: Resets `wallheight[pixx] = 0` at the start of every rendered column to prevent stale-frame sprite occlusion glitches; marks interrupt-driven keyboard globals (`Keyboard`, `LastScan`, `LastASCII`) as `volatile` with an explicit volatile clear loop.
 
 ---
 
@@ -60,7 +62,7 @@ Two executables are built cleanly with `-w4`:
 - **`WOLF3D.EXE`**: Pure C++ 32-bit DOS/4GW build (`Makefile`).
 - **`WOLF3DA.EXE`**: C++ + `WL_DRAW_A.ASM` x86 Assembly fast-path build (`Makefile.asm`, defines `-DUSE_ASM`).
 
-By default, `wl_def.h` defines `#define GOODTIMES` (Wolfenstein 3D Full v1.4 GT/ID/Activision `.WL6`). To target Shareware v1.4 (`.WL1`), Apogee v1.4, or Spear of Destiny (`.SOD`), edit the `#define` flags at the top of `wl_def.h`.
+By default, `WL_DEF.H` defines `#define GOODTIMES` (Wolfenstein 3D Full v1.4 GT/ID/Activision `.WL6`). To target Shareware v1.4 (`.WL1`), Apogee v1.4, or Spear of Destiny (`.SOD`), edit the `#define` flags at the top of `WL_DEF.H`.
 
 ### Linux / WSL2
 Ensure **Open Watcom V2** (`wpp386`, `wasm`, `wlink`, `wmake`) is installed (e.g., `/opt/watcom`):
@@ -88,7 +90,7 @@ wmake -h -f Makefile.asm
 
 ---
 
-## Running in DOSBox / DOS
+## Running the Game
 
 **No copyrighted game assets are distributed in this repository or release.** You must supply your own legally owned **Wolfenstein 3D v1.4 (`.WL6`)** (or Shareware `.WL1` if compiled with `UPLOAD`) game data files:
 
@@ -103,21 +105,7 @@ VGAHEAD.WL6
 VSWAP.WL6
 ```
 
-Place `WOLF3D.EXE` (or `WOLF3DA.EXE`), `DOS4GW.EXE`, and your `.WL6` files in the same folder.
-
-### Recommended `dosbox.conf` Settings
-Because of textured floors/ceilings, distance fog LUTs, and barrel vaults, higher cycle counts are recommended in DOSBox:
-```ini
-[cpu]
-core=dynamic
-cputype=auto
-cycles=fixed 300000
-
-[autoexec]
-mount c C:\path\to\wolf_folder
-c:
-WOLF3DA.EXE
-```
+Place `WOLF3D.EXE` (or `WOLF3DA.EXE`), `DOS4GW.EXE`, and your `.WL6` files in the same folder, then launch `WOLF3DA.EXE` (recommended, with Assembly fast paths) or `WOLF3D.EXE`.
 
 ### Command-Line Parameters
 | Parameter | Description |

@@ -2,10 +2,17 @@
 
 All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (branch `mod-dev`, compared against upstream `origin/main`):
 
-## Unreleased / Release Package
+## Unreleased / Latest (`mod-dev`)
+### Added / Changed
+- **3-Part Tall Column Sprites (`WL_DRAW.CPP`)**: Replaced the vertically mirrored `double_tall`/`sprite_flip_v` column rendering with a clean 3-part vertical composite (`DecodeSpriteColumn64`, `EmitTallColumnSlice`, `ScaleTallColumnShape`): top capital (`0..11`) anchored to the ceiling, seamless repeating middle shaft (`20..32`) free of base drum rings, and bottom base (`52..63`) anchored to the floor.
+- **Continuous 1-Tile Corridor Vault Batching (`WL_DRAW.CPP`)**: Added `DrawOpenTileArchVault` and `FlushCorrVaultRun` to batch up to 4 contiguous homogeneous straight 1-tile corridor cells into a single continuous vault span across both `DrawArchVault` (`TH_ARCH_CUTOUT`) and `DrawRoomVault` (`0x03`/`0x0C`), with distance/delta-adaptive stepping and exact endpoint snapping.
+- **Sprite Z-Buffer Safety (`WL_DRAW.CPP`)**: Reset `wallheight[pixx] = 0` at the beginning of each column in `AsmRefresh`.
+- **Docs (`README.md`, `CHANGELOG.md`)**: Removed DOSBox configuration notes from `README.md` and updated branch documentation (`WL_DEF.H`/`ID_IN.H` casing and new rendering features).
+
+## [mod-dev] — 2026-12-09 (`bba105d`)
 - Added `.gitignore` excluding copyrighted `.WL1`/`.WL6`/`.SOD`/`.SDM` game data, saves, configs, Open Watcom build artifacts, and `release/` output.
 - Standardized all header filenames and local `#include "..."` directives to Wolf4GW's canonical uppercase naming (`WL_DEF.H`, `ID_*.H`, `WL_MENU.H`, `H/*.H`, `WLINK.LNK`) and removed lowercase duplicates/symlinks for clean cross-platform Git checkouts and Open Watcom V2 builds on Linux/WSL2 and Windows/DOS.
-- Added `README.md`, `CHANGELOG.md`, `CREDITS.txt`, `README.txt`, and portable Linux/WSL `build.sh`.
+- Added `README.md`, `CHANGELOG.md`, and portable Linux/WSL `build.sh`.
 
 ## [mod-dev] — 2026-11-20 (`6c9cc9a`)
 ### Added

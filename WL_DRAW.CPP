@@ -555,9 +555,14 @@ static void MarkColDrawnSpan(int x, int y0, int y1)
       col_floor_y0[x] = (short)(y1 + 1);
 }
 
+static boolean cv_active = false;
+static void FlushCorrVaultRun(void);
+
 static void FinalizeColSpan(int x)
 {
    int c, k;
+   if(cv_active)
+      FlushCorrVaultRun();
    if(!opt_floors)
       return;
    if(col_uncov_top < span_half_h)
@@ -1250,6 +1255,20 @@ static void BuildVaultTileCache(void)
       if(dd < d_min) { d_min = dd; wpic = (wp); v_tex = (cdx > cdy) ? cdy : cdx; } \
    }
 
+static byte cv_mode = 0, cv_mask = 0, cv_dark = 0;
+static boolean cv_ns = false, cv_drawing_batch = false;
+static int cv_tx = 0, cv_ty = 0, cv_run_tiles = 0;
+static long cv_x0 = 0, cv_y0 = 0, cv_x1 = 0, cv_y1 = 0;
+static short cv_ceilz = 0, cv_wp0 = -1, cv_wp1 = -1;
+
+static void EnsureVaultTileCache(void)
+{
+   if(vault_cache_map != gamestate.episode * 10 + mapon ||
+      vault_cache_edge != opt_edge_control ||
+      vault_cache_light != opt_room_light)
+      BuildVaultTileCache();
+}
+
 static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
 {
    byte mask;
@@ -1276,10 +1295,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       BuildFastMathLUTs();
    else if(wh_lut_hn != heightnumerator)
       BuildWhLUT();
-   if(vault_cache_map != gamestate.episode * 10 + mapon ||
-      vault_cache_edge != opt_edge_control ||
-      vault_cache_light != opt_room_light)
-      BuildVaultTileCache();
+   EnsureVaultTileCache();
 
    mask = vault_mask_cache[tx][ty];
    if(!mask)
@@ -1354,10 +1370,23 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
       }
    }
 
-   shift = (dist0 > 131072L) ? 3 : 4;
+   shift = (dist0 > 524288L) ? 1 : ((dist0 > 196608L) ? 2 : ((dist0 > 65536L) ? 3 : 4));
+   if(!vflags)
+   {
+      int ux0_raw = (int)(rx_fp >> 16);
+      int uy0_raw = (int)(ry_fp >> 16);
+      int ux1_raw = (int)((x1 - ((long)tx << TILESHIFT)) >> 10);
+      int uy1_raw = (int)((y1 - ((long)ty << TILESHIFT)) >> 10);
+      int du = (ux1_raw >= ux0_raw) ? (ux1_raw - ux0_raw) : (ux0_raw - ux1_raw);
+      int dv = (uy1_raw >= uy0_raw) ? (uy1_raw - uy0_raw) : (uy0_raw - uy1_raw);
+      int max_duv = (du > dv) ? du : dv;
+      if(max_duv <= 2 && shift > 1) shift = 1;
+      else if(max_duv <= 4 && shift > 2) shift = 2;
+      else if(max_duv <= 8 && shift > 3) shift = 3;
+   }
    steps = 1 << shift;
-   step_rx = (dx << 6) >> shift;
-   step_ry = (dy << 6) >> shift;
+   step_rx = (dx * 64L) >> shift;
+   step_ry = (dy * 64L) >> shift;
    step_dist = ddist >> shift;
    use_lin = (opt_vault == 2);
    dist = dist0;
@@ -1366,6 +1395,13 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
    {
       unsigned long d9;
       int wh, ux_raw, uy_raw, ux, uy, d_min, v_tex, wpic, z_v, y_v;
+
+      if(k == steps)
+      {
+         dist = dist1;
+         rx_fp = (x1 - ((long)tx << TILESHIFT)) * 64L;
+         ry_fp = (y1 - ((long)ty << TILESHIFT)) * 64L;
+      }
 
       if(dist < 1024)
          continue;
@@ -1385,10 +1421,10 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
 
       if(!vflags)
       {
-         if(w_sol) { int dw = (ux_raw < 0) ? 0 : ux_raw; if(dw < d_min) { d_min = dw; wpic = wpic_w; v_tex = 63 - uy; } }
-         if(e_sol) { int de = 63 - ux_raw; if(de < 0) de = 0; if(de < d_min) { d_min = de; wpic = wpic_e; v_tex = uy; } }
-         if(n_sol) { int dn = (uy_raw < 0) ? 0 : uy_raw; if(dn < d_min) { d_min = dn; wpic = wpic_n; v_tex = ux; } }
-         if(s_sol) { int ds = 63 - uy_raw; if(ds < 0) ds = 0; if(ds < d_min) { d_min = ds; wpic = wpic_s; v_tex = 63 - ux; } }
+         if(w_sol) { int dw = (ux_raw < 0) ? 0 : ux_raw; if(dw < d_min) { d_min = dw; wpic = wpic_w; v_tex = cv_drawing_batch ? (63 - uy_raw) : (63 - uy); } }
+         if(e_sol) { int de = 63 - ux_raw; if(de < 0) de = 0; if(de < d_min) { d_min = de; wpic = wpic_e; v_tex = cv_drawing_batch ? uy_raw : uy; } }
+         if(n_sol) { int dn = (uy_raw < 0) ? 0 : uy_raw; if(dn < d_min) { d_min = dn; wpic = wpic_n; v_tex = cv_drawing_batch ? ux_raw : ux; } }
+         if(s_sol) { int ds = 63 - uy_raw; if(ds < 0) ds = 0; if(ds < d_min) { d_min = ds; wpic = wpic_s; v_tex = cv_drawing_batch ? (63 - ux_raw) : (63 - ux); } }
          if(mask & 0xF0)
          {
             VAULT_FAST_DIAG(nw_sol, ux_raw, uy_raw, wpic_nw);
@@ -1701,6 +1737,31 @@ static void DrawElbowVault(int tx, int ty, long x0, long y0, long x1, long y1)
    }
 }
 
+static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1);
+
+static void FlushCorrVaultRun(void)
+{
+   byte mode;
+   if(!cv_active)
+      return;
+   cv_active = false;
+   mode = cv_mode;
+   cv_mode = 0;
+   if(col_ytop <= col_ybot)
+   {
+      short sv_ceil = cur_ceilz;
+      cur_ceilz = cv_ceilz;
+      cv_drawing_batch = (cv_run_tiles > 1);
+      if(mode == 1)
+         DrawArchVault(cv_tx, cv_ty, cv_x0, cv_y0, cv_x1, cv_y1);
+      else if(mode == 2 && cv_ceilz >= TILE_UNIT_HEIGHT * 2)
+         DrawRoomVault(cv_tx, cv_ty, cv_x0, cv_y0, cv_x1, cv_y1);
+      cv_drawing_batch = false;
+      cur_ceilz = sv_ceil;
+   }
+   cv_run_tiles = 0;
+}
+
 static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
 {
    boolean ns_corridor, ew_corridor;
@@ -1709,6 +1770,9 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
    int k;
    long dx, dy;
    PROF_SCOPE(PROF_ARCH_VAULT);
+
+   if(cv_active)
+      FlushCorrVaultRun();
 
    if(!opt_arc || !opt_high_ceil)
       return;
@@ -1772,22 +1836,39 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
       long dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
       long dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
       long ddist = dist1 - dist0;
-      int shift = (dist0 > 131072L) ? 3 : 4;
-      long rx0 = (x0 - ((long)tx << TILESHIFT)) << 6;
-      long ry0 = (y0 - ((long)ty << TILESHIFT)) << 6;
+      long rx0 = (x0 - ((long)tx << TILESHIFT)) * 64L;
+      long ry0 = (y0 - ((long)ty << TILESHIFT)) * 64L;
+      long rx1 = (x1 - ((long)tx << TILESHIFT)) * 64L;
+      long ry1 = (y1 - ((long)ty << TILESHIFT)) * 64L;
       long u_fp = ns_corridor ? rx0 : ry0;
       long v_fp = ns_corridor ? ry0 : rx0;
-      long step_u = ((ns_corridor ? dx : dy) << 6) >> shift;
-      long step_v = ((ns_corridor ? dy : dx) << 6) >> shift;
-      long step_dist = ddist >> shift;
-      long dist = dist0 + step_dist;
+      long u1_fp = ns_corridor ? rx1 : ry1;
+      long v1_fp = ns_corridor ? ry1 : rx1;
+      int shift = (dist0 > 524288L) ? 1 : ((dist0 > 196608L) ? 2 : ((dist0 > 65536L) ? 3 : 4));
+      long step_u, step_v, step_dist, dist;
       int prev_z_v, prev_v_tex, prev_u;
+      if(cv_drawing_batch && dist0 <= 196608L && shift < 3)
+         shift = 3;
+      else if(!cv_drawing_batch)
+      {
+         int du = (int)(u1_fp >> 16) - (int)(u_fp >> 16);
+         if(du < 0) du = -du;
+         if(du <= 2 && shift > 2) shift = 2;
+         else if(du <= 6 && shift > 3) shift = 3;
+      }
+      step_u = ((ns_corridor ? dx : dy) * 64L) >> shift;
+      step_v = ((ns_corridor ? dy : dx) * 64L) >> shift;
+      step_dist = ddist >> shift;
+      dist = dist0 + step_dist;
       if(vault_dark && !wall_shade_built)
          BuildWallShadeLUT();
       prev_u = (int)(u_fp >> 16);
       if(prev_u < 0) prev_u = 0; else if(prev_u > 63) prev_u = 63;
       prev_v_tex = (int)(v_fp >> 16);
-      if(prev_v_tex < 0) prev_v_tex = 0; else if(prev_v_tex > 63) prev_v_tex = 63;
+      if(!cv_drawing_batch)
+      {
+         if(prev_v_tex < 0) prev_v_tex = 0; else if(prev_v_tex > 63) prev_v_tex = 63;
+      }
       prev_z_v = cur_ceilz + arch_offset[prev_u];
 
       steps = 1 << shift;
@@ -1801,8 +1882,17 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
          int wh, u, v_tex, z_v, y_v, y_end, wpic;
          byte *vmem;
 
-         u_fp += step_u;
-         v_fp += step_v;
+         if(k == steps)
+         {
+            dist = dist1;
+            u_fp = u1_fp;
+            v_fp = v1_fp;
+         }
+         else
+         {
+            u_fp += step_u;
+            v_fp += step_v;
+         }
          if(dist < 1024)
             continue;
 
@@ -1813,7 +1903,10 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
          u = (int)(u_fp >> 16);
          if(u < 0) u = 0; else if(u > 63) u = 63;
          v_tex = (int)(v_fp >> 16);
-         if(v_tex < 0) v_tex = 0; else if(v_tex > 63) v_tex = 63;
+         if(!cv_drawing_batch)
+         {
+            if(v_tex < 0) v_tex = 0; else if(v_tex > 63) v_tex = 63;
+         }
 
          z_v = cur_ceilz + arch_offset[u];
          y_v = viewheight / 2 - (int)(((long)(z_v - cur_viewz) * (long)wh) / 256L);
@@ -1881,6 +1974,108 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
    }
 }
 
+static void DrawOpenTileArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
+{
+   if(!opt_arc || !opt_high_ceil || col_ytop > col_ybot ||
+      tx < 0 || tx >= mapwidth || ty < 0 || ty >= mapheight)
+   {
+      if(cv_active) FlushCorrVaultRun();
+      return;
+   }
+   if(tilemap[tx][ty] == 0 && tileheight[tx][ty].special == CELL_NORMAL)
+   {
+      if(tileheight[tx][ty].flags & TH_ARCH_CUTOUT)
+      {
+         boolean ns_corridor = (tx > 0 && tx < mapwidth - 1 &&
+                                tilemap[tx - 1][ty] != 0 && !(tilemap[tx - 1][ty] & 0x80) && tilemap[tx - 1][ty] != 64 &&
+                                tilemap[tx + 1][ty] != 0 && !(tilemap[tx + 1][ty] & 0x80) && tilemap[tx + 1][ty] != 64);
+         boolean ew_corridor = (ty > 0 && ty < mapheight - 1 &&
+                                tilemap[tx][ty - 1] != 0 && !(tilemap[tx][ty - 1] & 0x80) && tilemap[tx][ty - 1] != 64 &&
+                                tilemap[tx][ty + 1] != 0 && !(tilemap[tx][ty + 1] & 0x80) && tilemap[tx][ty + 1] != 64);
+         if(ns_corridor != ew_corridor)
+         {
+            short wp0 = ns_corridor ? (short)vertwall[PlainWallTile(tilemap[tx - 1][ty] & 63)]
+                                    : (short)horizwall[PlainWallTile(tilemap[tx][ty - 1] & 63)];
+            short wp1 = ns_corridor ? (short)vertwall[PlainWallTile(tilemap[tx + 1][ty] & 63)]
+                                    : (short)horizwall[PlainWallTile(tilemap[tx][ty + 1] & 63)];
+            byte dark = IsCellDark(tx, ty) ? 1 : 0;
+            if(cv_active && cv_mode == 1 && x0 == cv_x1 && y0 == cv_y1 && cv_run_tiles < 4 &&
+               ns_corridor == cv_ns && cur_ceilz == cv_ceilz &&
+               wp0 == cv_wp0 && wp1 == cv_wp1 && dark == cv_dark &&
+               ((ns_corridor && tx == cv_tx) || (!ns_corridor && ty == cv_ty)))
+            {
+               cv_x1 = x1;
+               cv_y1 = y1;
+               cv_run_tiles++;
+               return;
+            }
+            if(cv_active)
+               FlushCorrVaultRun();
+            if(col_ytop > col_ybot)
+               return;
+            cv_active = true;
+            cv_mode = 1;
+            cv_tx = tx;
+            cv_ty = ty;
+            cv_x0 = x0;
+            cv_y0 = y0;
+            cv_x1 = x1;
+            cv_y1 = y1;
+            cv_ns = ns_corridor;
+            cv_mask = 0;
+            cv_ceilz = cur_ceilz;
+            cv_wp0 = wp0;
+            cv_wp1 = wp1;
+            cv_dark = dark;
+            cv_run_tiles = 1;
+            return;
+         }
+      }
+      else if(opt_vault && tileheight[tx][ty].ceilz >= TILE_UNIT_HEIGHT * 2)
+      {
+         byte m;
+         EnsureVaultTileCache();
+         if(!vault_flags_cache[tx][ty] && ((m = vault_mask_cache[tx][ty]) == 0x03 || m == 0x0C))
+         {
+            short wp0 = (m == 0x03) ? vault_wpic_cache[tx][ty][0] : vault_wpic_cache[tx][ty][2];
+            short wp1 = (m == 0x03) ? vault_wpic_cache[tx][ty][1] : vault_wpic_cache[tx][ty][3];
+            byte dark = vault_dark_cache[tx][ty];
+            if(cv_active && cv_mode == 2 && x0 == cv_x1 && y0 == cv_y1 && cv_run_tiles < 4 &&
+               m == cv_mask && tileheight[tx][ty].ceilz == cv_ceilz &&
+               wp0 == cv_wp0 && wp1 == cv_wp1 && dark == cv_dark &&
+               ((m == 0x03 && tx == cv_tx) || (m == 0x0C && ty == cv_ty)))
+            {
+               cv_x1 = x1;
+               cv_y1 = y1;
+               cv_run_tiles++;
+               return;
+            }
+            if(cv_active)
+               FlushCorrVaultRun();
+            if(col_ytop > col_ybot)
+               return;
+            cv_active = true;
+            cv_mode = 2;
+            cv_tx = tx;
+            cv_ty = ty;
+            cv_x0 = x0;
+            cv_y0 = y0;
+            cv_x1 = x1;
+            cv_y1 = y1;
+            cv_ns = false;
+            cv_mask = m;
+            cv_ceilz = tileheight[tx][ty].ceilz;
+            cv_wp0 = wp0;
+            cv_wp1 = wp1;
+            cv_dark = dark;
+            cv_run_tiles = 1;
+            return;
+         }
+      }
+   }
+   DrawArchVault(tx, ty, x0, y0, x1, y1);
+}
+
 static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 {
    short next_floorz, next_ceilz, cut_z;
@@ -1897,6 +2092,8 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 
    if(next_ceilz != cur_ceilz || next_floorz != cur_floorz)
    {
+      if(cv_active)
+         FlushCorrVaultRun();
       old_xint = xintercept;
       xintercept = (xtilestep == -1) ? ((nx + 1) << TILESHIFT) : (nx << TILESHIFT);
       wallh = CalcHeight();
@@ -1981,6 +2178,8 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 
    if(next_ceilz != cur_ceilz || next_floorz != cur_floorz)
    {
+      if(cv_active)
+         FlushCorrVaultRun();
       old_yint = yintercept;
       yintercept = (ytilestep == -1) ? ((ny + 1) << TILESHIFT) : (ny << TILESHIFT);
       wallh = CalcHeight();
@@ -3970,7 +4169,97 @@ int     CalcRotate (objtype *ob)
 }
 
 
-static int sprite_flip_v = 0;
+#define COL_SPR_TOP_H   12
+#define COL_SPR_MID_Y0  20
+#define COL_SPR_MID_H   13
+#define COL_SPR_BOT_Y0  52
+#define COL_SPR_BOT_H   12
+
+static void DecodeSpriteColumn64 (const t_compshape *shape, const word *cline, short col_tex[64])
+{
+        const word *line = cline;
+        int y;
+        for (y = 0; y < 64; y++)
+                col_tex[y] = -1;
+        while (*line)
+        {
+                unsigned starty = (*(line + 2)) >> 1;
+                unsigned endy = (*line) >> 1;
+                short newstart = (short)(*(line + 1));
+                unsigned j;
+                if (endy > 64) endy = 64;
+                for (j = starty; j < endy; j++)
+                        col_tex[j] = (short)((const byte *)shape)[newstart + (int)j];
+                line += 3;
+        }
+}
+
+static void EmitTallColumnSlice (int lpix, const short col_tex[64],
+                                 int col_h, int top_y, int bot_y,
+                                 int pclip_top, int pclip_bot, const byte *curshades)
+{
+        int span_y = bot_y - top_y;
+        int k_start, k_end, k, prev_y;
+        int bot_start_k = col_h - COL_SPR_BOT_H;
+
+        if (col_h <= 0 || span_y <= 0 || bot_y <= pclip_top || top_y >= pclip_bot)
+                return;
+
+        k_start = 0;
+        if (top_y < pclip_top)
+        {
+                k_start = (int)(((long)(pclip_top - top_y) * (long)col_h) / (long)span_y);
+                if (k_start > 0) k_start--;
+        }
+        k_end = col_h;
+        if (bot_y > pclip_bot)
+        {
+                k_end = (int)(((long)(pclip_bot - top_y) * (long)col_h) / (long)span_y) + 2;
+                if (k_end > col_h) k_end = col_h;
+        }
+        if (k_start >= k_end)
+                return;
+
+        prev_y = top_y + (int)(((long)k_start * (long)span_y) / (long)col_h);
+        for (k = k_start; k < k_end; k++)
+        {
+                int scrstarty = prev_y;
+                int screndy = top_y + (int)(((long)(k + 1) * (long)span_y) / (long)col_h);
+                int src_j;
+                short rawcol;
+                prev_y = screndy;
+                if (screndy <= pclip_top) continue;
+                if (scrstarty >= pclip_bot) break;
+                if (scrstarty < pclip_top) scrstarty = pclip_top;
+                if (screndy > pclip_bot) screndy = pclip_bot;
+                if (scrstarty >= screndy) continue;
+
+                if (k < COL_SPR_TOP_H)
+                        src_j = k;
+                else if (k >= bot_start_k)
+                        src_j = COL_SPR_BOT_Y0 + (k - bot_start_k);
+                else
+                        src_j = COL_SPR_MID_Y0 + ((k - COL_SPR_TOP_H) % COL_SPR_MID_H);
+
+                rawcol = col_tex[src_j];
+                if (rawcol >= 0)
+                {
+                        byte *vmem = vbuf + scrstarty * 80 + (lpix >> 2);
+#ifdef SHADE_COUNT
+                        byte col = curshades[rawcol];
+#else
+                        byte col = (byte)rawcol;
+                        (void)curshades;
+#endif
+                        while (scrstarty < screndy)
+                        {
+                                *vmem = col;
+                                vmem += 80;
+                                scrstarty++;
+                        }
+                }
+        }
+}
 
 void ScaleShape (int xcenter, int shapenum, unsigned height)
 {
@@ -4044,91 +4333,131 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
                                                 newstart=(*(line+1));
                                                 j=starty;
                                                 ycnt=j*pixheight;
-                                                if(sprite_flip_v)
+                                                screndy=(ycnt>>6)+upperedge;
+                                                if(screndy<0) vmem=vbuf+(lpix>>2);
+                                                else vmem=vbuf+screndy*80+(lpix>>2);
+                                                for(;j<endy;j++)
                                                 {
-                                                        int bot_y = upperedge;
-                                                        screndy = bot_y - (ycnt >> 6);
-                                                        for(;j<endy;j++)
-                                                        {
-                                                                int y_hi, y_lo;
-                                                                scrstarty = screndy;
-                                                                ycnt += pixheight;
-                                                                screndy = bot_y - (ycnt >> 6);
-                                                                if(scrstarty != screndy && scrstarty > 0)
-                                                                {
-#ifdef SHADE_COUNT
-                                                                        col=curshades[((byte _seg *)shape)[newstart+j]];
-#else
-                                                                        col=((byte *)shape)[newstart+j];
-#endif
-                                                                        y_hi = screndy;
-                                                                        y_lo = scrstarty;
-                                                                        if(y_hi < 0) y_hi = 0;
-                                                                        if(y_lo > viewheight) y_lo = viewheight;
-                                                                        if(col_topdoor_wh[lpix]>(int)height && y_hi < col_topdoor_y[lpix])
-                                                                                y_hi = col_topdoor_y[lpix];
-                                                                        if(col_botdoor_wh[lpix]>(int)height && y_lo > col_botdoor_y[lpix])
-                                                                                y_lo = col_botdoor_y[lpix];
-                                                                        if(y_hi < y_lo)
-                                                                        {
-                                                                                vmem = vbuf + y_hi * 80 + (lpix >> 2);
-                                                                                while(y_hi < y_lo)
-                                                                                {
-                                                                                        *vmem = col;
-                                                                                        vmem += 80;
-                                                                                        y_hi++;
-                                                                                }
-                                                                        }
-                                                                }
-                                                        }
-                                                }
-                                                else
-                                                {
+                                                        scrstarty=screndy;
+                                                        ycnt+=pixheight;
                                                         screndy=(ycnt>>6)+upperedge;
-                                                        if(screndy<0) vmem=vbuf+(lpix>>2);
-                                                        else vmem=vbuf+screndy*80+(lpix>>2);
-                                                        for(;j<endy;j++)
+                                                        if(scrstarty!=screndy && screndy>0)
                                                         {
-                                                                scrstarty=screndy;
-                                                                ycnt+=pixheight;
-                                                                screndy=(ycnt>>6)+upperedge;
-                                                                if(scrstarty!=screndy && screndy>0)
-                                                                {
 #ifdef SHADE_COUNT
-                                                                        col=curshades[((byte _seg *)shape)[newstart+j]];
+                                                                col=curshades[((byte _seg *)shape)[newstart+j]];
 #else
-                                                                        col=((byte *)shape)[newstart+j];
+                                                                col=((byte *)shape)[newstart+j];
 #endif
-                                                                        if(scrstarty<0) scrstarty=0;
-                                                                        if(screndy>viewheight) screndy=viewheight,j=endy;
+                                                                if(scrstarty<0) scrstarty=0;
+                                                                if(screndy>viewheight) screndy=viewheight,j=endy;
+                                                                {
+                                                                        int draw_end = screndy;
+                                                                        if(col_botdoor_wh[lpix]>(int)height && draw_end > col_botdoor_y[lpix])
+                                                                                draw_end = col_botdoor_y[lpix];
+                                                                        if(col_topdoor_wh[lpix]>(int)height)
                                                                         {
-                                                                                int draw_end = screndy;
-                                                                                if(col_botdoor_wh[lpix]>(int)height && draw_end > col_botdoor_y[lpix])
-                                                                                        draw_end = col_botdoor_y[lpix];
-                                                                                if(col_topdoor_wh[lpix]>(int)height)
+                                                                                int clip_y = col_topdoor_y[lpix];
+                                                                                int y_skip_to = (draw_end < clip_y) ? draw_end : clip_y;
+                                                                                if(scrstarty < y_skip_to)
                                                                                 {
-                                                                                        int clip_y = col_topdoor_y[lpix];
-                                                                                        int y_skip_to = (draw_end < clip_y) ? draw_end : clip_y;
-                                                                                        if(scrstarty < y_skip_to)
-                                                                                        {
-                                                                                                vmem += (y_skip_to - scrstarty) * 80;
-                                                                                                scrstarty = y_skip_to;
-                                                                                        }
+                                                                                        vmem += (y_skip_to - scrstarty) * 80;
+                                                                                        scrstarty = y_skip_to;
                                                                                 }
-                                                                                while(scrstarty<draw_end)
-                                                                                {
-                                                                                        *vmem=col;
-                                                                                        vmem+=80;
-                                                                                        scrstarty++;
-                                                                                }
-                                                                                if(scrstarty < screndy)
-                                                                                        vmem += (screndy - scrstarty) * 80;
                                                                         }
+                                                                        while(scrstarty<draw_end)
+                                                                        {
+                                                                                *vmem=col;
+                                                                                vmem+=80;
+                                                                                scrstarty++;
+                                                                        }
+                                                                        if(scrstarty < screndy)
+                                                                                vmem += (screndy - scrstarty) * 80;
                                                                 }
                                                         }
                                                 }
                                                 line+=3;
                                         }
+                                }
+                                lpix++;
+                        }
+                }
+        }
+}
+
+static void ScaleTallColumnShape (int xcenter, int shapenum, unsigned height, short base_z, short top_z)
+{
+        t_compshape *shape;
+        unsigned scale, pixheight;
+        word *cmdptr;
+        word *cline;
+        int actx, i, lpix, rpix, pixcnt;
+        int top_y, bot_y, col_h, half_vh;
+        short col_tex[64];
+#ifdef SHADE_COUNT
+        byte shade;
+        byte *curshades;
+#else
+        const byte *curshades = NULL;
+#endif
+
+        col_h = (int)(top_z - base_z);
+        if (col_h <= TILE_UNIT_HEIGHT)
+        {
+                ScaleShape(xcenter, shapenum, height);
+                return;
+        }
+
+        shape = (t_compshape *)(Pages + ((PMSpriteStart + shapenum) << 12));
+        scale = height >> 3;
+        if (!scale) return;
+
+#ifdef SHADE_COUNT
+        shade = (byte)((scale << 2) / ((maxscaleshl2 >> 8) + 1 + LSHADE_flag));
+        if (shade > 32) shade = 32;
+        else if (shade < 1) shade = 1;
+        shade = (byte)(32 - shade);
+        curshades = shadetable[shade];
+#endif
+
+        pixheight = scale * 2;
+        actx = xcenter - (int)scale;
+        half_vh = viewheight / 2;
+        top_y = half_vh - (int)(((long)(top_z - cur_viewz) * (long)height) / 256L);
+        bot_y = half_vh - (int)(((long)(base_z - cur_viewz) * (long)height) / 256L);
+        if (bot_y <= top_y || bot_y <= 0 || top_y >= viewheight)
+                return;
+
+        cmdptr = (word *)shape->dataofs;
+        for (i = shape->leftpix, pixcnt = i * (int)pixheight, rpix = (pixcnt >> 6) + actx;
+             i <= shape->rightpix; i++, cmdptr++)
+        {
+                lpix = rpix;
+                if (lpix >= viewwidth) break;
+                pixcnt += (int)pixheight;
+                rpix = (pixcnt >> 6) + actx;
+                if (lpix != rpix && rpix > 0)
+                {
+                        boolean decoded = false;
+                        if (lpix < 0) lpix = 0;
+                        if (rpix > viewwidth) { rpix = viewwidth; i = shape->rightpix + 1; }
+                        cline = (word *)((byte *)shape + *cmdptr);
+                        while (lpix < rpix)
+                        {
+                                if (wallheight[lpix] <= height)
+                                {
+                                        int pclip_top = 0, pclip_bot = viewheight;
+                                        if (col_topdoor_wh[lpix] > (int)height && col_topdoor_y[lpix] > pclip_top)
+                                                pclip_top = col_topdoor_y[lpix];
+                                        if (col_botdoor_wh[lpix] > (int)height && col_botdoor_y[lpix] < pclip_bot)
+                                                pclip_bot = col_botdoor_y[lpix];
+                                        if (!decoded)
+                                        {
+                                                DecodeSpriteColumn64(shape, cline, col_tex);
+                                                decoded = true;
+                                        }
+                                        VGAMAPMASK(1 << (lpix & 3));
+                                        EmitTallColumnSlice(lpix, col_tex, col_h,
+                                                            top_y, bot_y, pclip_top, pclip_bot, curshades);
                                 }
                                 lpix++;
                         }
@@ -4230,8 +4559,9 @@ typedef struct
 {
         short   viewx,
                 viewheight,
-                shapenum;
-        byte    double_tall;
+                shapenum,
+                col_base_z,
+                col_top_z;
 } visobj_t;
 
 visobj_t        vislist[MAXVISABLE];
@@ -4270,14 +4600,21 @@ void DrawScaleds (void)
                 if (!visptr->viewheight)
                         continue;                                               // to close to the object
 
-                visptr->double_tall = (opt_high_ceil &&
-                        (statptr->shapenum == SPR_STAT_7
+                visptr->col_base_z = 0;
+                visptr->col_top_z = 0;
+                if (opt_high_ceil &&
+                    (statptr->shapenum == SPR_STAT_7
 #ifdef SPEAR
-                         || statptr->shapenum == SPR_STAT_48
+                     || statptr->shapenum == SPR_STAT_48
 #endif
-                        ) &&
-                        statptr->tilex < (byte)mapwidth && statptr->tiley < (byte)mapheight &&
-                        tileheight[statptr->tilex][statptr->tiley].ceilz >= TILE_UNIT_HEIGHT * 2) ? 1 : 0;
+                    ) &&
+                    statptr->tilex < (byte)mapwidth && statptr->tiley < (byte)mapheight &&
+                    tileheight[statptr->tilex][statptr->tiley].ceilz >
+                    tileheight[statptr->tilex][statptr->tiley].floorz + TILE_UNIT_HEIGHT)
+                {
+                        visptr->col_base_z = tileheight[statptr->tilex][statptr->tiley].floorz;
+                        visptr->col_top_z = tileheight[statptr->tilex][statptr->tiley].ceilz;
+                }
 
                 if (visptr < &vislist[MAXVISABLE-1])    // don't let it overflow
                         visptr++;
@@ -4315,7 +4652,8 @@ void DrawScaleds (void)
 
                         visptr->viewx = obj->viewx;
                         visptr->viewheight = obj->viewheight;
-                        visptr->double_tall = 0;
+                        visptr->col_base_z = 0;
+                        visptr->col_top_z = 0;
                         if (visptr->shapenum == -1)
                                 visptr->shapenum = obj->temp1;  // special shape
 
@@ -4353,13 +4691,11 @@ void DrawScaleds (void)
                 //
                 // draw farthest
                 //
-                if (farthest->double_tall)
-                {
-                        sprite_flip_v = 1;
-                        ScaleShape(farthest->viewx,farthest->shapenum,farthest->viewheight);
-                        sprite_flip_v = 0;
-                }
-                ScaleShape(farthest->viewx,farthest->shapenum,farthest->viewheight);
+                if (farthest->col_top_z > farthest->col_base_z + TILE_UNIT_HEIGHT)
+                        ScaleTallColumnShape(farthest->viewx, farthest->shapenum, farthest->viewheight,
+                                             farthest->col_base_z, farthest->col_top_z);
+                else
+                        ScaleShape(farthest->viewx, farthest->shapenum, farthest->viewheight);
 
                 farthest->viewheight = 32000;
         }
@@ -4505,6 +4841,10 @@ void AsmRefresh()
         col_floor_y0[pixx] = (short)span_half_h;
         col_floor_cap[pixx] = (short)viewheight;
         col_ceil_cap[pixx] = (short)span_half_h;
+        wallheight[pixx] = 0;
+        cv_active = false;
+        cv_mode = 0;
+        cv_run_tiles = 0;
 
         if (focaltx >= 0 && focaltx < mapwidth && focalty >= 0 && focalty < mapheight &&
             (tilemap[focaltx][focalty] == 0 || (tilemap[focaltx][focalty] & 0x80)))
@@ -4644,6 +4984,7 @@ vertentry:
                 if(yintercept<0) yintercept=0;
                 if(yintercept>=(mapheight<<TILESHIFT)) yintercept=mapheight<<TILESHIFT;
                 yspot=0xffff;
+                if(cv_active) FlushCorrVaultRun();
                 HitHorizBorder();
                 break;
             }
@@ -4654,7 +4995,7 @@ vertentry:
                 long bnd_y = yintercept;
                 if(tilehit==0 || (tilehit&0x80))
                 {
-                    DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, bnd_x, bnd_y);
+                    DrawOpenTileArchVault(ray_tx, ray_ty, ray_x, ray_y, bnd_x, bnd_y);
                     ray_x = bnd_x;
                     ray_y = bnd_y;
                     ray_tx = xtile;
@@ -4682,9 +5023,14 @@ vertentry:
                             }
                         }
                     }
-                    DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, bnd_x, bnd_y);
+                    DrawOpenTileArchVault(ray_tx, ray_ty, ray_x, ray_y, bnd_x, bnd_y);
+                    if (cv_active) FlushCorrVaultRun();
                     ray_x = bnd_x;
                     ray_y = bnd_y;
+                }
+                else if (cv_active)
+                {
+                    FlushCorrVaultRun();
                 }
                 if (tilehit == 0 && xtile >= 0 && xtile < mapwidth && ray_ty >= 0 && ray_ty < mapheight &&
                     swing_adj[xtile][ray_ty])
@@ -4695,6 +5041,7 @@ vertentry:
                     int sd = swing_adj[xtile][ray_ty] - 1;
                     if (DoorSwingRayTest(xtile, ray_ty, sd, ray_x, ray_y, &ox, &oy, &tex_u, &use_vert_s))
                     {
+                        if (cv_active) FlushCorrVaultRun();
                         if (DrawSwingDoorSlice(sd, xtile - xtilestep, ray_ty, ox, oy, tex_u, use_vert_s))
                             break;
                     }
@@ -4949,6 +5296,7 @@ horizentry:
                 if(xintercept<0) xintercept=0;
                 if(xintercept>=(mapwidth<<TILESHIFT)) xintercept=mapwidth<<TILESHIFT;
                 xspot=0xffff;
+                if(cv_active) FlushCorrVaultRun();
                 HitVertBorder();
                 break;
             }
@@ -4959,7 +5307,7 @@ horizentry:
                 long bnd_y = (ytilestep == -1) ? ((long)(ytile + 1) << TILESHIFT) : ((long)ytile << TILESHIFT);
                 if(tilehit==0 || (tilehit&0x80))
                 {
-                    DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, bnd_x, bnd_y);
+                    DrawOpenTileArchVault(ray_tx, ray_ty, ray_x, ray_y, bnd_x, bnd_y);
                     ray_x = bnd_x;
                     ray_y = bnd_y;
                     ray_tx = *((word *)&xintercept+1);
@@ -4987,9 +5335,14 @@ horizentry:
                             }
                         }
                     }
-                    DrawArchVault(ray_tx, ray_ty, ray_x, ray_y, bnd_x, bnd_y);
+                    DrawOpenTileArchVault(ray_tx, ray_ty, ray_x, ray_y, bnd_x, bnd_y);
+                    if (cv_active) FlushCorrVaultRun();
                     ray_x = bnd_x;
                     ray_y = bnd_y;
+                }
+                else if (cv_active)
+                {
+                    FlushCorrVaultRun();
                 }
                 if (tilehit == 0 && ray_tx >= 0 && ray_tx < mapwidth && ytile >= 0 && ytile < mapheight &&
                     swing_adj[ray_tx][ytile])
@@ -5000,6 +5353,7 @@ horizentry:
                     int sd = swing_adj[ray_tx][ytile] - 1;
                     if (DoorSwingRayTest(ray_tx, ytile, sd, ray_x, ray_y, &ox, &oy, &tex_u, &use_vert_s))
                     {
+                        if (cv_active) FlushCorrVaultRun();
                         if (DrawSwingDoorSlice(sd, ray_tx, ytile - ytilestep, ox, oy, tex_u, use_vert_s))
                             break;
                     }

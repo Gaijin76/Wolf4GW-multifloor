@@ -2367,6 +2367,26 @@ static void RenderPass2VaultQuads(void)
          n_strips = 4; d_arr = volta_d; z_arr = volta_z; zt_arr = volta_zt;
       }
 
+      {
+         long pad_lo, pad_hi;
+         byte dbit = (byte)(1 << r->dir);
+         boolean cont_lo = false, cont_hi = false;
+         if(r->dir < 2)
+         {
+            if(r->ty0 > 0 && (vault_mask_cache[r->tx0][(int)r->ty0 - 1] & dbit))
+               cont_lo = true;
+            if((int)r->ty0 + (int)r->len < mapheight && (vault_mask_cache[r->tx0][(int)r->ty0 + (int)r->len] & dbit))
+               cont_hi = true;
+         }
+         else
+         {
+            if(r->tx0 > 0 && (vault_mask_cache[(int)r->tx0 - 1][r->ty0] & dbit))
+               cont_lo = true;
+            if((int)r->tx0 + (int)r->len < mapwidth && (vault_mask_cache[(int)r->tx0 + (int)r->len][r->ty0] & dbit))
+               cont_hi = true;
+         }
+         pad_lo = m0 ? 256L : (cont_lo ? 1536L : 128L);
+         pad_hi = m1 ? 256L : (cont_hi ? 1536L : 128L);
       for(s = 0; s < n_strips; s++)
       {
          int d0 = d_arr[s], d1 = d_arr[s + 1];
@@ -2380,8 +2400,6 @@ static void RenderPass2VaultQuads(void)
          int k;
 
          {
-            long pad_lo = m0 ? 128L : 384L;
-            long pad_hi = m1 ? 128L : 384L;
             if(r->dir == 0)
             {
                long y0_lo = a0 + (long)(m0 * d0), y1_lo = a1 - (long)(m1 * d0);
@@ -2443,6 +2461,7 @@ static void RenderPass2VaultQuads(void)
             }
          }
          ProjectAndDrawVaultQuad(qv, (int)r->wpic, r->dark != 0, r->ceilz);
+      }
       }
    }
 }

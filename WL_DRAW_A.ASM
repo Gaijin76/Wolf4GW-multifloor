@@ -144,12 +144,11 @@ _AsmDrawVaultSpan proc near
         shl     eax, 6
         mov     esi, edx
         sar     esi, 16
-        cmp     esi, 63
-        je      @@asn_r1
-        cmp     esi, 64
-        je      @@asn_r62
         not     esi
         and     esi, 63
+        jz      @@asn_r1
+        cmp     esi, 63
+        je      @@asn_r62
         jmp     @@asn_px
 @@asn_r1:
         mov     esi, 1
@@ -177,12 +176,11 @@ _AsmDrawVaultSpan proc near
         shl     eax, 6
         mov     esi, edx
         sar     esi, 16
-        cmp     esi, 63
-        je      @@asf_r1
-        cmp     esi, 64
-        je      @@asf_r62
         not     esi
         and     esi, 63
+        jz      @@asf_r1
+        cmp     esi, 63
+        je      @@asf_r62
         jmp     @@asf_px
 @@asf_r1:
         mov     esi, 1
@@ -296,5 +294,173 @@ _AsmDrawPlaneRow proc near
         pop     ebx
         ret
 _AsmDrawPlaneRow endp
+
+;============================================================================
+; void __cdecl AsmDrawPlaneRowMip16(...) - 16x16 mipmap (256 B per texture)
+;============================================================================
+public _AsmDrawPlaneRowMip16
+_AsmDrawPlaneRowMip16 proc near
+        push    ebx
+        push    esi
+        push    edi
+        push    ebp
+        sub     esp, 12
+
+        mov     ecx, [esp + 36]
+        test    ecx, ecx
+        jle     @@m16_done
+
+        mov     edi, [esp + 32]
+        lea     eax, [edi + ecx]
+        mov     [esp + 8], eax
+        mov     dword ptr [esp + 0], -1
+        mov     dword ptr [esp + 4], -1
+        mov     edx, [esp + 40]
+        mov     ebx, [esp + 44]
+        mov     esi, [esp + 76]
+        mov     ebp, [esp + 80]
+
+@@m16_loop:
+        mov     eax, edx
+        sar     eax, 16
+        mov     ecx, ebx
+        sar     ecx, 16
+        cmp     eax, [esp + 0]
+        jne     @@m16_newtile
+        cmp     ecx, [esp + 4]
+        jne     @@m16_newtile
+@@m16_draw:
+        mov     eax, edx
+        shr     eax, 8
+        mov     ecx, ebx
+        shr     ecx, 12
+        and     eax, 0f0h
+        and     ecx, 15
+        or      eax, ecx
+        movzx   eax, byte ptr [esi + eax]
+        mov     al, [ebp + eax]
+        mov     [edi], al
+        inc     edi
+        add     edx, [esp + 48]
+        add     ebx, [esp + 52]
+        cmp     edi, [esp + 8]
+        jb      @@m16_loop
+        jmp     @@m16_done
+
+@@m16_newtile:
+        mov     [esp + 0], eax
+        mov     [esp + 4], ecx
+        cmp     eax, 64
+        jae     @@m16_draw
+        cmp     ecx, 64
+        jae     @@m16_draw
+        shl     ecx, 6
+        add     ecx, eax
+        mov     eax, [esp + 56]
+        movzx   eax, word ptr [eax + ecx * 2]
+        sub     eax, AREATILE
+        cmp     eax, NUMAREAS
+        jae     @@m16_draw
+        mov     ecx, [esp + 60]
+        mov     esi, [ecx + eax * 4]
+        mov     ecx, [esp + 64]
+        cmp     byte ptr [ecx + eax], 0
+        mov     ebp, [esp + 68]
+        je      @@m16_draw
+        mov     ebp, [esp + 72]
+        jmp     @@m16_draw
+
+@@m16_done:
+        add     esp, 12
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ebx
+        ret
+_AsmDrawPlaneRowMip16 endp
+
+;============================================================================
+; void __cdecl AsmDrawPlaneRowMip8(...) - 8x8 mipmap (64 B per texture)
+;============================================================================
+public _AsmDrawPlaneRowMip8
+_AsmDrawPlaneRowMip8 proc near
+        push    ebx
+        push    esi
+        push    edi
+        push    ebp
+        sub     esp, 12
+
+        mov     ecx, [esp + 36]
+        test    ecx, ecx
+        jle     @@m8_done
+
+        mov     edi, [esp + 32]
+        lea     eax, [edi + ecx]
+        mov     [esp + 8], eax
+        mov     dword ptr [esp + 0], -1
+        mov     dword ptr [esp + 4], -1
+        mov     edx, [esp + 40]
+        mov     ebx, [esp + 44]
+        mov     esi, [esp + 76]
+        mov     ebp, [esp + 80]
+
+@@m8_loop:
+        mov     eax, edx
+        sar     eax, 16
+        mov     ecx, ebx
+        sar     ecx, 16
+        cmp     eax, [esp + 0]
+        jne     @@m8_newtile
+        cmp     ecx, [esp + 4]
+        jne     @@m8_newtile
+@@m8_draw:
+        mov     eax, edx
+        shr     eax, 10
+        mov     ecx, ebx
+        shr     ecx, 13
+        and     eax, 38h
+        and     ecx, 7
+        or      eax, ecx
+        movzx   eax, byte ptr [esi + eax]
+        mov     al, [ebp + eax]
+        mov     [edi], al
+        inc     edi
+        add     edx, [esp + 48]
+        add     ebx, [esp + 52]
+        cmp     edi, [esp + 8]
+        jb      @@m8_loop
+        jmp     @@m8_done
+
+@@m8_newtile:
+        mov     [esp + 0], eax
+        mov     [esp + 4], ecx
+        cmp     eax, 64
+        jae     @@m8_draw
+        cmp     ecx, 64
+        jae     @@m8_draw
+        shl     ecx, 6
+        add     ecx, eax
+        mov     eax, [esp + 56]
+        movzx   eax, word ptr [eax + ecx * 2]
+        sub     eax, AREATILE
+        cmp     eax, NUMAREAS
+        jae     @@m8_draw
+        mov     ecx, [esp + 60]
+        mov     esi, [ecx + eax * 4]
+        mov     ecx, [esp + 64]
+        cmp     byte ptr [ecx + eax], 0
+        mov     ebp, [esp + 68]
+        je      @@m8_draw
+        mov     ebp, [esp + 72]
+        jmp     @@m8_draw
+
+@@m8_done:
+        add     esp, 12
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ebx
+        ret
+_AsmDrawPlaneRowMip8 endp
 
 end

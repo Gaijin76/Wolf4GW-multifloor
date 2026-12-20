@@ -1497,6 +1497,36 @@ static void EnsureVaultTileCache(void)
       BuildVaultTileCache();
 }
 
+typedef struct {
+   boolean mergeable;
+   byte side;             /* 0=vert, 1=horiz */
+   signed char step_sign; /* xtilestep (side==0) or ytilestep (side==1) */
+   byte hit_tile;
+   short plane_coord;     /* xtile (side==0) or ytile (side==1) */
+   long u_cont;           /* continuous texel coord along plane */
+   int wh;
+   int wallpic;
+   short floorz;
+   short ceilz;
+   byte dark;
+} sr_probe_t;
+
+static sr_probe_t *sr_cur_probe = NULL;
+static boolean sr_ray_dirty = false;
+
+#define MAX_P2_PILLARS 128
+
+typedef struct {
+   byte tx, ty, area;
+   fixed cx, cy;
+} p2_pillar_t;
+
+static p2_pillar_t p2_pillar_list[MAX_P2_PILLARS];
+static int p2_pillar_cnt = 0;
+static byte col_no_merge[MAXVIEWWIDTH];
+static short col_no_merge_pref[MAXVIEWWIDTH];
+static boolean col_no_merge_active = false;
+
 static byte p2_vault_tile[MAPSIZE][MAPSIZE];
 static boolean col_prev_p2_vault = false;
 static int col_prev_p2_tx = 0, col_prev_p2_ty = 0;
@@ -1544,6 +1574,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
    }
    from_p2_vault = col_prev_p2_vault;
    col_prev_p2_vault = false;
+   sr_ray_dirty = true;
 
    mask = vault_mask_cache[tx][ty];
    if(!mask)
@@ -1568,6 +1599,7 @@ static void DrawRoomVault(int tx, int ty, long x0, long y0, long x1, long y1)
    vault_dark = vault_dark_cache[tx][ty] != 0;
    if(vault_dark && !wall_shade_built)
       BuildWallShadeLUT();
+   sr_ray_dirty = true;
 
    dx = x1 - x0;
    dy = y1 - y0;
@@ -1910,6 +1942,34 @@ static void EnsurePass2VaultCatalog(void)
 
    memset(p2_vault_tile, 0, sizeof(p2_vault_tile));
    p2_vault_run_cnt = 0;
+   p2_pillar_cnt = 0;
+
+   for(tx = 0; tx < mapwidth; tx++)
+   {
+      for(ty = 0; ty < mapheight; ty++)
+      {
+         if(tilemap[tx][ty] != 0 && !(tilemap[tx][ty] & 0x80) && tilemap[tx][ty] != 64 &&
+            tileheight[tx][ty].special == CELL_PILLAR && p2_pillar_cnt < MAX_P2_PILLARS)
+         {
+            p2_pillar_t *pl = &p2_pillar_list[p2_pillar_cnt++];
+            word atile = 0;
+            pl->tx = (byte)tx;
+            pl->ty = (byte)ty;
+            pl->cx = ((long)tx << TILESHIFT) + 0x8000L;
+            pl->cy = ((long)ty << TILESHIFT) + 0x8000L;
+            if(tx > 0 && tilemap[tx - 1][ty] == 0)
+               atile = *(mapsegs[0] + (ty << mapshift) + (tx - 1));
+            else if(tx + 1 < mapwidth && tilemap[tx + 1][ty] == 0)
+               atile = *(mapsegs[0] + (ty << mapshift) + (tx + 1));
+            else if(ty > 0 && tilemap[tx][ty - 1] == 0)
+               atile = *(mapsegs[0] + ((ty - 1) << mapshift) + tx);
+            else if(ty + 1 < mapheight && tilemap[tx][ty + 1] == 0)
+               atile = *(mapsegs[0] + ((ty + 1) << mapshift) + tx);
+            pl->area = (atile >= AREATILE && atile < AREATILE + NUMAREAS)
+                       ? (byte)(atile - AREATILE) : (byte)254;
+         }
+      }
+   }
 
    if(opt_vault && opt_arc && opt_high_ceil)
    {
@@ -2176,6 +2236,7 @@ static void ProjectAndDrawVaultQuad(const vq_vert_t in_v[4], int wpic, boolean v
 
    if(vault_dark && !wall_shade_built)
       BuildWallShadeLUT();
+   sr_ray_dirty = true;
    tex_base = Pages + (wpic << 12);
 
    for(p = 0; p < 4; p++)
@@ -2553,6 +2614,7 @@ static void DrawElbowVault(int tx, int ty, long x0, long y0, long x1, long y1)
       BuildWhLUT();
    if(vault_dark && !wall_shade_built)
       BuildWallShadeLUT();
+   sr_ray_dirty = true;
 
    if(f & FILLET_NW)      { cx += TILEGLOBAL; cy += TILEGLOBAL; }
    else if(f & FILLET_NE) { cy += TILEGLOBAL; }
@@ -2762,6 +2824,7 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
          DrawRoomVault(tx, ty, x0, y0, x1, y1);
       return;
    }
+   sr_ray_dirty = true;
    if(col_ytop > col_ybot)
       return;
    if(tileheight[tx][ty].special == CELL_FULL90 && tilefillet[tx][ty])
@@ -3079,6 +3142,7 @@ static void CheckHeightTransitionVert(int nx, int ny, int prev_x, int prev_y)
 
    if(next_ceilz != cur_ceilz || next_floorz != cur_floorz)
    {
+      sr_ray_dirty = true;
       if(cv_active)
          FlushCorrVaultRun();
       col_prev_p2_vault = false;
@@ -3170,6 +3234,7 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 
    if(next_ceilz != cur_ceilz || next_floorz != cur_floorz)
    {
+      sr_ray_dirty = true;
       if(cv_active)
          FlushCorrVaultRun();
       col_prev_p2_vault = false;
@@ -3299,6 +3364,7 @@ static void ApplyRadialFillet(long cx, long cy, double R)
 {
    long ox, oy;
    PROF_SCOPE(PROF_RADIAL_FILLET);
+   sr_ray_dirty = true;
    if(ComputeRadialFilletAt(cx, cy, R, xintercept, yintercept, &ox, &oy))
    {
       xintercept = ox;
@@ -3329,6 +3395,7 @@ static void ApplyQuarterCol(int tx, int ty, byte corner)
    double vx, vy, px, py, a, b, c, disc, u, ix, iy;
    double R = 32768.0;
    PROF_SCOPE(PROF_QUARTER_COL);
+   sr_ray_dirty = true;
 
    if(corner == FILLET_NE)      { cx += TILEGLOBAL; }
    else if(corner == FILLET_SW) { cy += TILEGLOBAL; }
@@ -3378,6 +3445,7 @@ static boolean Bevel90RayTest(int wx, int wy, byte corner, long hitx, long hity,
    double ax, ay, rhs, denom, u, nx, ny;
    double xmin, xmax, ymin, ymax;
    PROF_SCOPE(PROF_BEVEL90);
+   sr_ray_dirty = true;
 
    if(corner == FILLET_NW)      { ax = 1.0;  ay = 1.0;  rhs = q;              xmin = 0.0;      xmax = q;    ymin = 0.0;      ymax = q; }
    else if(corner == FILLET_NE) { ax = 1.0;  ay = -1.0; rhs = full - q;       xmin = full - q; xmax = full; ymin = 0.0;      ymax = q; }
@@ -3436,6 +3504,7 @@ static boolean PillarRayTest(int wx, int wy, long hitx, long hity, long *outx, l
    double c = px * px + py * py - R * R;
    double disc, u;
    PROF_SCOPE(PROF_PILLAR_RAY);
+   sr_ray_dirty = true;
 
    if(c <= 0.0)
    {
@@ -3952,6 +4021,31 @@ void HitVertWall (void)
                 col_dark_room = IsCellDark(tx, ty);
                 DrawWallSliceWithUpper(pixx, cur_floorz, wall_top, wh, wallpic, texture,
                                        (col_blend_level > 0) ? other_pic : -1, col_ytop, col_ybot);
+                if (sr_cur_probe != NULL && !sr_ray_dirty && !is_door_jamb && !is_niche_back &&
+                    !hit_door_arch && !(tilehit & 0x40) &&
+                    !(opt_edge_control && tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                      tileheight[tx][ty].special != CELL_NORMAL) &&
+                    !(opt_edge_control && xtile >= 0 && xtile < mapwidth && ty >= 0 && ty < mapheight &&
+                      tileheight[xtile][ty].special != CELL_NORMAL) &&
+                    !(opt_arc && opt_high_ceil && arch_niche_dir == 1 && arch_niche_ceilz > cur_ceilz) &&
+                    col_shade_level < 0 && col_blend_level == 0 &&
+                    col_ytop == 0 && col_ybot == viewheight - 1 &&
+                    col_ceil_cnt[pixx] == 0 && col_vocc_cnt[pixx] == 0 &&
+                    col_topdoor_wh[pixx] == 0 && col_botdoor_wh[pixx] == 0 &&
+                    wall_top == cur_ceilz && texdelta == 0)
+                {
+                        sr_cur_probe->mergeable = true;
+                        sr_cur_probe->side = 0;
+                        sr_cur_probe->step_sign = (signed char)xtilestep;
+                        sr_cur_probe->hit_tile = (byte)tilehit;
+                        sr_cur_probe->plane_coord = (short)xtile;
+                        sr_cur_probe->u_cont = old_yint >> 10;
+                        sr_cur_probe->wh = wh;
+                        sr_cur_probe->wallpic = wallpic;
+                        sr_cur_probe->floorz = cur_floorz;
+                        sr_cur_probe->ceilz = cur_ceilz;
+                        sr_cur_probe->dark = col_dark_room ? 1 : 0;
+                }
                 col_dark_room = false;
                 col_shade_level = -1;
                 col_blend_level = 0;
@@ -4109,6 +4203,31 @@ void HitHorizWall (void)
                 col_dark_room = IsCellDark(tx, ty);
                 DrawWallSliceWithUpper(pixx, cur_floorz, wall_top, wh, wallpic, texture,
                                        (col_blend_level > 0) ? other_pic : -1, col_ytop, col_ybot);
+                if (sr_cur_probe != NULL && !sr_ray_dirty && !is_door_jamb && !is_niche_back &&
+                    !hit_door_arch && !(tilehit & 0x40) &&
+                    !(opt_edge_control && tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
+                      tileheight[tx][ty].special != CELL_NORMAL) &&
+                    !(opt_edge_control && tx >= 0 && tx < mapwidth && ytile >= 0 && ytile < mapheight &&
+                      tileheight[tx][ytile].special != CELL_NORMAL) &&
+                    !(opt_arc && opt_high_ceil && arch_niche_dir == 2 && arch_niche_ceilz > cur_ceilz) &&
+                    col_shade_level < 0 && col_blend_level == 0 &&
+                    col_ytop == 0 && col_ybot == viewheight - 1 &&
+                    col_ceil_cnt[pixx] == 0 && col_vocc_cnt[pixx] == 0 &&
+                    col_topdoor_wh[pixx] == 0 && col_botdoor_wh[pixx] == 0 &&
+                    wall_top == cur_ceilz && texdelta == 0)
+                {
+                        sr_cur_probe->mergeable = true;
+                        sr_cur_probe->side = 1;
+                        sr_cur_probe->step_sign = (signed char)ytilestep;
+                        sr_cur_probe->hit_tile = (byte)tilehit;
+                        sr_cur_probe->plane_coord = (short)ytile;
+                        sr_cur_probe->u_cont = old_xint >> 10;
+                        sr_cur_probe->wh = wh;
+                        sr_cur_probe->wallpic = wallpic;
+                        sr_cur_probe->floorz = cur_floorz;
+                        sr_cur_probe->ceilz = cur_ceilz;
+                        sr_cur_probe->dark = col_dark_room ? 1 : 0;
+                }
                 col_dark_room = false;
                 col_shade_level = -1;
                 col_blend_level = 0;
@@ -4190,6 +4309,7 @@ static boolean DrawSwingDoorSlice (int doornum, int prev_x, int prev_y,
         int dty = doorobjlist[doornum].tiley;
         short d_floorz = tileheight[dtx][dty].floorz;
         short d_top = opt_high_ceil ? tileheight[dtx][dty].ceilz : TILE_UNIT_HEIGHT;
+        sr_ray_dirty = true;
         xintercept = hit_x;
         yintercept = hit_y;
         wh = CalcHeight();
@@ -6167,29 +6287,23 @@ void    FixOfs (void)
 #define MARKPIX(y,col)
 #endif
 
-void AsmRefresh()
+static void TraceAndRenderColumn(int col_x, sr_probe_t *out_probe)
 {
-    long xstep,ystep;
-    longword xpartial,ypartial;
+    long xstep, ystep;
+    longword xpartial, ypartial;
 
 #ifdef DEBUGRAYTRACER
-	 static int logpressed=0;
-	 int dolog=0;
+    static int logpressed=0;
+    int dolog=0;
     FILE *log=NULL;
 #endif
 
-    span_half_h = viewheight >> 1;
-    span_max_ceil_y = -1;
-    span_min_ceil_cov_y = span_half_h;
-    span_min_floor_y = viewheight;
-    span_max_floor_y = span_half_h;
-    span_min_floor_cap = viewheight;
-    span_ceil_ci_mask = 0;
-    span_ceil_max_y[0] = -1;
-    span_ceil_max_y[1] = -1;
-    span_ceil_max_y[2] = -1;
+    pixx = col_x;
+    sr_cur_probe = out_probe;
+    if (out_probe)
+        out_probe->mergeable = false;
+    sr_ray_dirty = false;
 
-    for(pixx=0;pixx<viewwidth;pixx++)
     {
         short angl=midangle+pixelangle[pixx];
         long ray_x = viewx, ray_y = viewy;
@@ -6328,7 +6442,7 @@ void AsmRefresh()
                     if (DrawSwingDoorSlice(start_d, focaltx, focalty, ox, oy, tex_u, use_vert_s))
                     {
                         FinalizeColSpan(pixx);
-                        continue;
+                        return;
                     }
                 }
             }
@@ -6347,6 +6461,7 @@ vertentry:
                 if(yintercept>=(mapheight<<TILESHIFT)) yintercept=mapheight<<TILESHIFT;
                 yspot=0xffff;
                 if(cv_active) FlushCorrVaultRun();
+                sr_ray_dirty = true;
                 HitHorizBorder();
                 break;
             }
@@ -6417,6 +6532,7 @@ vertentry:
                     int dty_hit = *((word *)&yintercept + 1);
                     byte dsp = (xtile >= 0 && xtile < mapwidth && dty_hit >= 0 && dty_hit < mapheight)
                                ? tileheight[xtile][dty_hit].special : (byte)CELL_ARCHWAY;
+                    sr_ray_dirty = true;
                     if (dsp == CELL_DOOR_SWING)
                     {
                         long ox, oy;
@@ -6482,6 +6598,7 @@ vertentry:
                 {
                     if(tilehit==64)
                     {
+							  	sr_ray_dirty = true;
 							  	if(pwalldir==di_west || pwalldir==di_east)
 								{
 	                        long yintbuf;
@@ -6645,7 +6762,7 @@ passvert:
 			  log=NULL;
 		  }
 #endif
-        continue;
+        return;
         do
         {
             if(xtilestep==-1 && *((short *)&xintercept+1)<=xtile) goto vertentry;
@@ -6659,6 +6776,7 @@ horizentry:
                 if(xintercept>=(mapwidth<<TILESHIFT)) xintercept=mapwidth<<TILESHIFT;
                 xspot=0xffff;
                 if(cv_active) FlushCorrVaultRun();
+                sr_ray_dirty = true;
                 HitVertBorder();
                 break;
             }
@@ -6729,6 +6847,7 @@ horizentry:
                     int dtx_hit = *((word *)&xintercept + 1);
                     byte dsp = (dtx_hit >= 0 && dtx_hit < mapwidth && ytile >= 0 && ytile < mapheight)
                                ? tileheight[dtx_hit][ytile].special : (byte)CELL_ARCHWAY;
+                    sr_ray_dirty = true;
                     if (dsp == CELL_DOOR_SWING)
                     {
                         long ox, oy;
@@ -6794,6 +6913,7 @@ horizentry:
                 {
                     if(tilehit==64)
                     {
+							   sr_ray_dirty = true;
 							   if(pwalldir==di_north || pwalldir==di_south)
 								{
 	                        long xintbuf;
@@ -6959,6 +7079,372 @@ passhoriz:
 		  }
 #endif
     }
+}
+
+static void ProjectBlockNoMerge(fixed cx, fixed cy, fixed rad)
+{
+    fixed gx = cx - viewx;
+    fixed gy = cy - viewy;
+    fixed nx = FixedMul(gx, viewcos) - FixedMul(gy, viewsin);
+    fixed ny, nx_near, nx_l, nx_r;
+    long dl, dr;
+    int sx0, sx1, x;
+
+    if (nx + rad < mindist)
+        return;
+    ny = FixedMul(gx, viewsin) + FixedMul(gy, viewcos);
+    nx_near = nx - rad;
+    if (nx_near <= mindist)
+    {
+        sx0 = 0;
+        sx1 = viewwidth - 1;
+    }
+    else
+    {
+        nx_l = (ny - rad < 0) ? nx_near : (nx + rad);
+        nx_r = (ny + rad > 0) ? nx_near : (nx + rad);
+        dl = (nx_l >> 8);
+        dr = (nx_r >> 8);
+        if (dl < 1L) dl = 1L;
+        if (dr < 1L) dr = 1L;
+        sx0 = centerx + (int)((((ny - rad) >> 8) * (long)scale) / dl) - 2;
+        sx1 = centerx + (int)((((ny + rad) >> 8) * (long)scale) / dr) + 2;
+        if (sx1 < 0 || sx0 >= viewwidth)
+            return;
+        if (sx0 < 0) sx0 = 0;
+        if (sx1 >= viewwidth) sx1 = viewwidth - 1;
+    }
+    for (x = sx0; x <= sx1; x++)
+        col_no_merge[x] = 1;
+}
+
+static void BuildColNoMergePref(void)
+{
+    int i, acc = 0;
+    boolean need = ((opt_edge_control && p2_pillar_cnt > 0) || pwallstate);
+
+    if (!need)
+    {
+        col_no_merge_active = false;
+        return;
+    }
+    memset(col_no_merge, 0, viewwidth);
+    if (opt_edge_control)
+    {
+        for (i = 0; i < p2_pillar_cnt; i++)
+        {
+            const p2_pillar_t *pl = &p2_pillar_list[i];
+            if (pl->area < NUMAREAS && !vis_area[pl->area])
+                continue;
+            ProjectBlockNoMerge(pl->cx, pl->cy, 36000L);
+        }
+    }
+    if (pwallstate)
+    {
+        ProjectBlockNoMerge(((long)pwallx << TILESHIFT) + 0x8000L,
+                            ((long)pwally << TILESHIFT) + 0x8000L, 72000L);
+    }
+    for (i = 0; i < viewwidth; i++)
+    {
+        acc += col_no_merge[i];
+        col_no_merge_pref[i] = (short)acc;
+    }
+    col_no_merge_active = (acc > 0);
+}
+
+static boolean CanMergeThreeProbes(int x_L, int x_R, const sr_probe_t *pL, const sr_probe_t *pM, const sr_probe_t *pR)
+{
+    int wh_pred, wh_diff, wh_tol;
+    long u_num, u_den, u_pred, u_diff, du;
+    int t0, t1, t, plane, open_p;
+
+    if (!pL->mergeable || !pM->mergeable || !pR->mergeable) return false;
+    if (col_no_merge_active && x_R > x_L + 1 &&
+        col_no_merge_pref[x_R - 1] > col_no_merge_pref[x_L])
+        return false;
+    if (pL->side != pM->side || pL->side != pR->side) return false;
+    if (pL->step_sign != pM->step_sign || pL->step_sign != pR->step_sign) return false;
+    if (pL->plane_coord != pM->plane_coord || pL->plane_coord != pR->plane_coord) return false;
+    if (pL->wallpic != pM->wallpic || pL->wallpic != pR->wallpic) return false;
+    if (pL->hit_tile != pM->hit_tile || pL->hit_tile != pR->hit_tile) return false;
+    if (pL->floorz != pM->floorz || pL->floorz != pR->floorz) return false;
+    if (pL->ceilz != pM->ceilz || pL->ceilz != pR->ceilz) return false;
+    if (pL->dark != pM->dark || pL->dark != pR->dark) return false;
+
+    du = pR->u_cont - pL->u_cont;
+    if (du < 0L) du = -du;
+    if (du > 512L) return false;
+
+    wh_pred = (pL->wh + pR->wh) >> 1;
+    wh_diff = pM->wh - wh_pred;
+    if (wh_diff < 0) wh_diff = -wh_diff;
+    wh_tol = (wh_pred >> 5) + 4;
+    if (wh_diff > wh_tol) return false;
+
+    u_den = (long)pL->wh + (long)pR->wh;
+    if (u_den <= 0L) return false;
+    u_num = pL->u_cont * (long)pL->wh + pR->u_cont * (long)pR->wh;
+    u_pred = u_num / u_den;
+    u_diff = pM->u_cont - u_pred;
+    if (u_diff < 0L) u_diff = -u_diff;
+    if (u_diff > 3L) return false;
+
+    /* Verify every wall tile & adjacent open tile along [t0..t1] is homogeneous */
+    t0 = (int)((pL->u_cont < pR->u_cont ? pL->u_cont : pR->u_cont) >> 6);
+    t1 = (int)((pL->u_cont > pR->u_cont ? pL->u_cont : pR->u_cont) >> 6);
+    plane = (int)pL->plane_coord;
+    open_p = plane - (int)pL->step_sign;
+    if (t0 < 0 || t1 >= ((pL->side == 0) ? mapheight : mapwidth)) return false;
+    if (open_p < 0 || open_p >= ((pL->side == 0) ? mapwidth : mapheight)) return false;
+
+    for (t = t0; t <= t1; t++)
+    {
+        int wx = (pL->side == 0) ? plane : t;
+        int wy = (pL->side == 0) ? t : plane;
+        int ox = (pL->side == 0) ? open_p : t;
+        int oy = (pL->side == 0) ? t : open_p;
+        if (tilemap[wx][wy] != pL->hit_tile || tileheight[wx][wy].special != CELL_NORMAL)
+            return false;
+        if (tilemap[ox][oy] != 0 || tileheight[ox][oy].special != CELL_NORMAL ||
+            swing_adj[ox][oy] != 0 ||
+            tileheight[ox][oy].floorz != pL->floorz ||
+            (opt_high_ceil ? tileheight[ox][oy].ceilz : TILE_UNIT_HEIGHT) != pL->ceilz ||
+            (tileheight[ox][oy].flags & TH_ARCH_CUTOUT))
+            return false;
+    }
+    return true;
+}
+
+static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, const sr_probe_t *pR)
+{
+    static const double k_inv_n[9] = {
+        0.0, 1.0, 0.5, 0.3333333333, 0.25, 0.2, 0.1666666667, 0.1428571429, 0.125
+    };
+    int dx = x_R - x_L;
+    int col = x_L + 1, x_end = x_R - 1;
+    double inv_dx, wL, wR, uwL, uwR, dw, duw, w, uw;
+    boolean flip_u = (pL->side == 0) ? (pL->step_sign == -1) : (pL->step_sign != -1);
+
+    if (col > x_end || dx <= 1)
+        return;
+
+    inv_dx = 1.0 / (double)dx;
+    wL = (double)pL->wh;
+    wR = (double)pR->wh;
+    uwL = (double)pL->u_cont * wL;
+    uwR = (double)pR->u_cont * wR;
+    dw = (wR - wL) * inv_dx;
+    duw = (uwR - uwL) * inv_dx;
+    w = wL + dw;
+    uw = uwL + duw;
+
+    cur_floorz = pL->floorz;
+    cur_ceilz = pL->ceilz;
+    cur_viewz = tileheight[viewtx][viewty].floorz + 32;
+    col_dark_room = (pL->dark != 0);
+    col_shade_level = -1;
+    col_blend_level = 0;
+    col_blend_tex = NULL;
+    col_z_tex_shift = 0;
+    col_z_tex_double = false;
+    col_mirror_top = false;
+    col_skip_ceil_span = false;
+
+    while (col <= x_end)
+    {
+        int rem = x_end - col + 1;
+        int n_sub = (rem > 8) ? 8 : rem;
+        double w1 = w + (double)n_sub * dw;
+        double w_abs_diff = w1 - w;
+        if (w_abs_diff < 0.0) w_abs_diff = -w_abs_diff;
+
+        if (n_sub >= 4 && w > 1.0 && w1 > 1.0 && w_abs_diff < w * 0.04)
+        {
+            double inv_n = k_inv_n[n_sub];
+            double u0 = uw / w;
+            double u1 = (uw + (double)n_sub * duw) / w1;
+            long u_fp = (long)(u0 * 65536.0);
+            long du_fp = (long)(((u1 - u0) * inv_n) * 65536.0);
+            long wh_fp = (long)(w * 65536.0) + 0x8000L;
+            long dwh_fp = (long)(dw * 65536.0);
+            int c_end = col + n_sub;
+            for (; col < c_end; col++)
+            {
+                int wh_c = (int)(wh_fp >> 16);
+                int tc = ((int)(u_fp >> 16)) & 63;
+                if (wh_c <= 0) wh_c = 1;
+                if (flip_u) tc = 63 - tc;
+
+                VGAMAPMASK(1 << (col & 3));
+                pixx = col;
+                wallheight[col] = wh_c;
+                col_uncov_top = 0;
+                col_ceil_cnt[col] = 0;
+                col_vocc_cnt[col] = 0;
+                col_prev_p2_vault = false;
+                col_ceil_enter_wh = 32000;
+                col_floor_y0[col] = (short)span_half_h;
+                col_floor_cap[col] = (short)viewheight;
+                col_ceil_cap[col] = (short)span_half_h;
+                col_topdoor_wh[col] = 0;
+                col_topdoor_y[col] = 0;
+                col_botdoor_wh[col] = 0;
+                col_botdoor_y[col] = viewheight;
+                cv_active = false;
+                cv_mode = 0;
+                cv_run_tiles = 0;
+
+                DrawWallSliceWithUpper(col, pL->floorz, pL->ceilz, wh_c, pL->wallpic,
+                                       tc << 6, -1, 0, viewheight - 1);
+                FinalizeColSpan(col);
+
+                u_fp += du_fp;
+                wh_fp += dwh_fp;
+            }
+            w = w1;
+            uw += (double)n_sub * duw;
+        }
+        else
+        {
+            int wh_c = (int)(w + 0.5);
+            int tc = ((int)((w > 1e-4) ? (uw / w) : (double)pL->u_cont)) & 63;
+            if (wh_c <= 0) wh_c = 1;
+            if (flip_u) tc = 63 - tc;
+
+            VGAMAPMASK(1 << (col & 3));
+            pixx = col;
+            wallheight[col] = wh_c;
+            col_uncov_top = 0;
+            col_ceil_cnt[col] = 0;
+            col_vocc_cnt[col] = 0;
+            col_prev_p2_vault = false;
+            col_ceil_enter_wh = 32000;
+            col_floor_y0[col] = (short)span_half_h;
+            col_floor_cap[col] = (short)viewheight;
+            col_ceil_cap[col] = (short)span_half_h;
+            col_topdoor_wh[col] = 0;
+            col_topdoor_y[col] = 0;
+            col_botdoor_wh[col] = 0;
+            col_botdoor_y[col] = viewheight;
+            cv_active = false;
+            cv_mode = 0;
+            cv_run_tiles = 0;
+
+            DrawWallSliceWithUpper(col, pL->floorz, pL->ceilz, wh_c, pL->wallpic,
+                                   tc << 6, -1, 0, viewheight - 1);
+            FinalizeColSpan(col);
+
+            w += dw;
+            uw += duw;
+            col++;
+        }
+    }
+
+    col_dark_room = false;
+
+    {
+        int t0 = (int)((pL->u_cont < pR->u_cont ? pL->u_cont : pR->u_cont) >> 6);
+        int t1 = (int)((pL->u_cont > pR->u_cont ? pL->u_cont : pR->u_cont) >> 6);
+        int plane = (int)pL->plane_coord;
+        int open_p = plane - (int)pL->step_sign;
+        int t;
+        for (t = t0; t <= t1; t++)
+        {
+            if (pL->side == 0)
+                spotvis[open_p][t] = 1;
+            else
+                spotvis[t][open_p] = 1;
+        }
+    }
+}
+
+static void ProcessSparseInterval(int x_L, int x_R, const sr_probe_t *pL, const sr_probe_t *pR)
+{
+    int x_M;
+    sr_probe_t pM;
+
+    if (x_R - x_L <= 1)
+        return;
+
+    if (!pL->mergeable && !pR->mergeable && (x_R - x_L) <= 6)
+    {
+        int c;
+        for (c = x_L + 1; c < x_R; c++)
+            TraceAndRenderColumn(c, NULL);
+        return;
+    }
+
+    x_M = (x_L + x_R) >> 1;
+    TraceAndRenderColumn(x_M, &pM);
+
+    if (CanMergeThreeProbes(x_L, x_R, pL, &pM, pR))
+    {
+        RasterizeMergedWallSpan(x_L, x_M, pL, &pM);
+        RasterizeMergedWallSpan(x_M, x_R, &pM, pR);
+        return;
+    }
+
+    ProcessSparseInterval(x_L, x_M, pL, &pM);
+    ProcessSparseInterval(x_M, x_R, &pM, pR);
+}
+
+#define SR_COARSE_DIVS 24
+
+void AsmRefresh()
+{
+    int xs[SR_COARSE_DIVS + 1];
+    sr_probe_t probes[SR_COARSE_DIVS + 1];
+    int i;
+
+    span_half_h = viewheight >> 1;
+    span_max_ceil_y = -1;
+    span_min_ceil_cov_y = span_half_h;
+    span_min_floor_y = viewheight;
+    span_max_floor_y = span_half_h;
+    span_min_floor_cap = viewheight;
+    span_ceil_ci_mask = 0;
+    span_ceil_max_y[0] = -1;
+    span_ceil_max_y[1] = -1;
+    span_ceil_max_y[2] = -1;
+
+    BuildColNoMergePref();
+
+    if (viewwidth <= SR_COARSE_DIVS + 2)
+    {
+        for (i = 0; i < viewwidth; i++)
+            TraceAndRenderColumn(i, NULL);
+        sr_cur_probe = NULL;
+        return;
+    }
+
+    for (i = 0; i <= SR_COARSE_DIVS; i++)
+    {
+        xs[i] = (i * (viewwidth - 1)) / SR_COARSE_DIVS;
+        TraceAndRenderColumn(xs[i], &probes[i]);
+    }
+
+    i = 0;
+    while (i < SR_COARSE_DIVS)
+    {
+        if (i + 2 <= SR_COARSE_DIVS &&
+            CanMergeThreeProbes(xs[i], xs[i + 2], &probes[i], &probes[i + 1], &probes[i + 2]))
+        {
+            int j = i + 2;
+            int k;
+            while (j + 1 <= SR_COARSE_DIVS &&
+                   CanMergeThreeProbes(xs[j - 1], xs[j + 1], &probes[j - 1], &probes[j], &probes[j + 1]))
+                j++;
+            for (k = i; k < j; k++)
+                RasterizeMergedWallSpan(xs[k], xs[k + 1], &probes[k], &probes[k + 1]);
+            i = j;
+        }
+        else
+        {
+            ProcessSparseInterval(xs[i], xs[i + 1], &probes[i], &probes[i + 1]);
+            i++;
+        }
+    }
+    sr_cur_probe = NULL;
 }
 
 /*

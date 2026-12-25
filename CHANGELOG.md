@@ -1,6 +1,10 @@
 # Changelog
 
-All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.3`**, compared against upstream `origin/main` and previous `v1.0.2`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.4`**, compared against upstream `origin/main` and previous `v1.0.3`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+
+## [v1.0.4] — 2026-12-25
+### Fixed
+- **Ceiling Lamps & Hanging Sprites (`WL_DRAW.CPP`)**: Updated `ScaleShape()` to use `cur_sprite_z` and `cur_viewz` when computing `upperedge`, fixing split chandeliers/ceiling lamps (`SPR_CLS_SPLIT_CEIL`) and hanging fixtures (`SPR_CLS_HANG_CEIL`) that previously ignored `cur_sprite_z` and rendered floating at standard floor height.
 
 ## [v1.0.3] — 2026-12-25
 ### Fixed

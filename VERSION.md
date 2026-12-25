@@ -1,14 +1,20 @@
 # Wolf4GW Architectural 2.5D Fork — Version History
 
-**Current Release:** **`v1.0.3`** (`2026-12-25`)  
-**Previous Release:** `v1.0.2` (`2026-12-25`)  
+**Current Release:** **`v1.0.4`** (`2026-12-25`)  
+**Previous Release:** `v1.0.3` (`2026-12-25`)  
 **Branch:** `mod-dev` / `main`
 
 ---
 
 ## Versioning & Release History
 
-### `v1.0.3` — 2026-12-25 (Current Release)
+### `v1.0.4` — 2026-12-25 (Current Release)
+- **Ceiling Lamp & Hanging Sprite Z-Offset Fix (`WL_DRAW.CPP`):**
+  - Updated `ScaleShape()` to compute `upperedge` from `cur_sprite_z` and `cur_viewz` (`viewheight / 2 - (((cur_sprite_z + TILE_UNIT_HEIGHT - cur_viewz) * height) / 256L)`) instead of a hardcoded `viewheight / 2 - scale`, so ceiling-split chandeliers/lamps (`SPR_CLS_SPLIT_CEIL`) and hanging fixtures (`SPR_CLS_HANG_CEIL`) anchor flush to the ceiling while their floor glow/shadow stays on the floor.
+
+---
+
+### `v1.0.3` — 2026-12-25 (`d7795a5`)
 - **Toroidal Elbow Vault Fix (`WL_DRAW.CPP`, `WL_GAME.CPP`):**
   - Restored `CELL_FULL90` + `TH_ARCH_CUTOUT` on 1-tile 90-degree corridor elbow turns in `InitTileHeights()` and fixed `DrawElbowVault()` so rays near the outer curved boundary (`ddist <= 0`) no longer abort without drawing the toroidal vault, and matched `DrawElbowVault` step selection to distance.
 

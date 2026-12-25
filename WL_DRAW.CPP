@@ -5755,7 +5755,7 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
 
         pixheight=scale*2;
         actx=xcenter-scale;
-        upperedge = viewheight / 2 - scale;
+        upperedge = viewheight / 2 - (int)(((long)(cur_sprite_z + TILE_UNIT_HEIGHT - cur_viewz) * (long)height) / 256L);
 
         cmdptr=(word *) shape->dataofs;
 

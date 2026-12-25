@@ -1,14 +1,20 @@
 # Wolf4GW Architectural 2.5D Fork — Version History
 
-**Current Release:** **`v1.0.1`** (`2026-12-25`)  
-**Previous Release:** `v1.0` (`2026-12-20`)  
+**Current Release:** **`v1.0.2`** (`2026-12-25`)  
+**Previous Release:** `v1.0.1` (`2026-12-25`)  
 **Branch:** `mod-dev` / `main`
 
 ---
 
 ## Versioning & Release History
 
-### `v1.0.1` — 2026-12-25 (Current Release)
+### `v1.0.2` — 2026-12-25 (Current Release)
+- **Elbow Corridors Replaced with Normal Cells (`WL_GAME.CPP`):**
+  - Removed `CELL_FULL90` toroidal elbow fillet/vault assignment and `is_elbow` 1-tile ceiling forcing in `InitTileHeights()`, replacing 90-degree corridor turns with standard 2-story `CELL_NORMAL` cells so straight arched corridors open cleanly into corridor turns without toroidal vault seams or cutouts.
+
+---
+
+### `v1.0.1` — 2026-12-25 (`8e6d1f2`)
 Bugfix release addressing rendering, doorway geometry, and sprite issues reported in `v1.0`:
 
 - **Weapon Sprite Rendering Fix (`WL_DRAW.CPP`):**

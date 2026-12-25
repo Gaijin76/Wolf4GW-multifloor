@@ -1,6 +1,10 @@
 # Changelog
 
-All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.1`**, compared against upstream `origin/main` and previous `v1.0`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.2`**, compared against upstream `origin/main` and previous `v1.0.1`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+
+## [v1.0.2] — 2026-12-25
+### Changed / Fixed
+- **Elbow Corridors as Normal Cells (`WL_GAME.CPP`)**: Replaced `CELL_FULL90` toroidal elbow fillets and 1-tile `is_elbow` ceiling overrides in `InitTileHeights()` with standard 2-story `CELL_NORMAL` cells, eliminating broken toroidal elbow vault cutouts.
 
 ## [v1.0.1] — 2026-12-25
 ### Fixed

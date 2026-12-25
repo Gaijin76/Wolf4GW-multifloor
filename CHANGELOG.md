@@ -1,6 +1,10 @@
 # Changelog
 
-All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.2`**, compared against upstream `origin/main` and previous `v1.0.1`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.3`**, compared against upstream `origin/main` and previous `v1.0.2`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+
+## [v1.0.3] — 2026-12-25
+### Fixed
+- **Toroidal Elbow Corridor Vaults (`WL_DRAW.CPP`, `WL_GAME.CPP`)**: Restored `CELL_FULL90` + `TH_ARCH_CUTOUT` on 90-degree 1-tile corridor turns and fixed `DrawElbowVault()` to clamp negative `ddist` instead of returning early without drawing, plus distance-adaptive stepping.
 
 ## [v1.0.2] — 2026-12-25
 ### Changed / Fixed

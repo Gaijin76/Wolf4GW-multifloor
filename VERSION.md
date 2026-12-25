@@ -1,14 +1,20 @@
 # Wolf4GW Architectural 2.5D Fork — Version History
 
-**Current Release:** **`v1.0.2`** (`2026-12-25`)  
-**Previous Release:** `v1.0.1` (`2026-12-25`)  
+**Current Release:** **`v1.0.3`** (`2026-12-25`)  
+**Previous Release:** `v1.0.2` (`2026-12-25`)  
 **Branch:** `mod-dev` / `main`
 
 ---
 
 ## Versioning & Release History
 
-### `v1.0.2` — 2026-12-25 (Current Release)
+### `v1.0.3` — 2026-12-25 (Current Release)
+- **Toroidal Elbow Vault Fix (`WL_DRAW.CPP`, `WL_GAME.CPP`):**
+  - Restored `CELL_FULL90` + `TH_ARCH_CUTOUT` on 1-tile 90-degree corridor elbow turns in `InitTileHeights()` and fixed `DrawElbowVault()` so rays near the outer curved boundary (`ddist <= 0`) no longer abort without drawing the toroidal vault, and matched `DrawElbowVault` step selection to distance.
+
+---
+
+### `v1.0.2` — 2026-12-25 (`fb15827`)
 - **Elbow Corridors Replaced with Normal Cells (`WL_GAME.CPP`):**
   - Removed `CELL_FULL90` toroidal elbow fillet/vault assignment and `is_elbow` 1-tile ceiling forcing in `InitTileHeights()`, replacing 90-degree corridor turns with standard 2-story `CELL_NORMAL` cells so straight arched corridors open cleanly into corridor turns without toroidal vault seams or cutouts.
 

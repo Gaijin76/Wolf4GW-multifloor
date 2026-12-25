@@ -2642,11 +2642,11 @@ static void DrawElbowVault(int tx, int ty, long x0, long y0, long x1, long y1)
    dist0 = FixedMul(x0 - viewx, viewcos) - FixedMul(y0 - viewy, viewsin);
    dist1 = FixedMul(x1 - viewx, viewcos) - FixedMul(y1 - viewy, viewsin);
    ddist = dist1 - dist0;
-   if(ddist <= 0)
-      return;
+   if(ddist < 0)
+      ddist = 0;
 
    half_vh = viewheight >> 1;
-   shift = (dist0 > 131072L) ? 3 : 4;
+   shift = (dist0 > 524288L) ? 1 : ((dist0 > 196608L) ? 2 : ((dist0 > 65536L) ? 3 : 4));
    steps = 1 << shift;
    step_wx = dx / steps;
    step_wy = dy / steps;

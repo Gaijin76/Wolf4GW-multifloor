@@ -1267,13 +1267,13 @@ static int VaultDistToNeighbor(int tx, int ty, int ux_raw, int uy_raw, int dir)
    return d;
 }
 
-static boolean IsVaultSolid(int nx, int ny)
+static boolean IsVaultSolidForCeil(int nx, int ny, short ref_ceilz)
 {
    byte t;
    if(nx < 0 || nx >= mapwidth || ny < 0 || ny >= mapheight)
       return false;
    t = tilemap[nx][ny];
-   return ((t != 0 && !(t & 0x80) && t != 64) || tileheight[nx][ny].ceilz < cur_ceilz);
+   return ((t != 0 && !(t & 0x80) && t != 64) || tileheight[nx][ny].ceilz < ref_ceilz);
 }
 
 static int VaultDistToDiagCorner(int tx, int ty, int ux_raw, int uy_raw, int diag_dir, int *out_vtex)
@@ -1321,7 +1321,7 @@ static int VaultDistToDiagCorner(int tx, int ty, int ux_raw, int uy_raw, int dia
    return d;
 }
 
-static boolean IsWallBetweenQuarterCols(int tx, int ty, int dir)
+static boolean IsWallBetweenQuarterCols(int tx, int ty, int dir, short ref_ceilz)
 {
    int step, s;
    boolean found[2];
@@ -1346,7 +1346,7 @@ static boolean IsWallBetweenQuarterCols(int tx, int ty, int dir)
             found[s] = true;
             break;
          }
-         if(IsVaultSolid(cx, cy) || !IsVaultSolid(wx, wy))
+         if(IsVaultSolidForCeil(cx, cy, ref_ceilz) || !IsVaultSolidForCeil(wx, wy, ref_ceilz))
             break;
       }
    }
@@ -1444,18 +1444,21 @@ static void BuildVaultTileCache(void)
          }
          vault_flags_cache[tx][ty] = vflags;
 
-         raw_w = IsVaultSolid(tx - 1, ty);
-         raw_e = IsVaultSolid(tx + 1, ty);
-         raw_n = IsVaultSolid(tx, ty - 1);
-         raw_s = IsVaultSolid(tx, ty + 1);
-         w_sol = raw_w && !IsWallBetweenQuarterCols(tx, ty, 0);
-         e_sol = raw_e && !IsWallBetweenQuarterCols(tx, ty, 1);
-         n_sol = raw_n && !IsWallBetweenQuarterCols(tx, ty, 2);
-         s_sol = raw_s && !IsWallBetweenQuarterCols(tx, ty, 3);
-         nw_sol = (!raw_w && !raw_n && IsVaultSolid(tx - 1, ty - 1));
-         ne_sol = (!raw_e && !raw_n && IsVaultSolid(tx + 1, ty - 1));
-         sw_sol = (!raw_w && !raw_s && IsVaultSolid(tx - 1, ty + 1));
-         se_sol = (!raw_e && !raw_s && IsVaultSolid(tx + 1, ty + 1));
+         {
+            short cell_cz = tileheight[tx][ty].ceilz;
+            raw_w = IsVaultSolidForCeil(tx - 1, ty, cell_cz);
+            raw_e = IsVaultSolidForCeil(tx + 1, ty, cell_cz);
+            raw_n = IsVaultSolidForCeil(tx, ty - 1, cell_cz);
+            raw_s = IsVaultSolidForCeil(tx, ty + 1, cell_cz);
+            w_sol = raw_w && !IsWallBetweenQuarterCols(tx, ty, 0, cell_cz);
+            e_sol = raw_e && !IsWallBetweenQuarterCols(tx, ty, 1, cell_cz);
+            n_sol = raw_n && !IsWallBetweenQuarterCols(tx, ty, 2, cell_cz);
+            s_sol = raw_s && !IsWallBetweenQuarterCols(tx, ty, 3, cell_cz);
+            nw_sol = (!raw_w && !raw_n && IsVaultSolidForCeil(tx - 1, ty - 1, cell_cz));
+            ne_sol = (!raw_e && !raw_n && IsVaultSolidForCeil(tx + 1, ty - 1, cell_cz));
+            sw_sol = (!raw_w && !raw_s && IsVaultSolidForCeil(tx - 1, ty + 1, cell_cz));
+            se_sol = (!raw_e && !raw_s && IsVaultSolidForCeil(tx + 1, ty + 1, cell_cz));
+         }
 
          if(w_sol)  { mask |= 0x01; vault_wpic_cache[tx][ty][0] = (tilemap[tx - 1][ty] != 0 && !(tilemap[tx - 1][ty] & 0x80)) ? vertwall[PlainWallTile(tilemap[tx - 1][ty] & 63)] : PickArchTextureVert(tx - 1, ty); }
          if(e_sol)  { mask |= 0x02; vault_wpic_cache[tx][ty][1] = (tilemap[tx + 1][ty] != 0 && !(tilemap[tx + 1][ty] & 0x80)) ? vertwall[PlainWallTile(tilemap[tx + 1][ty] & 63)] : PickArchTextureVert(tx + 1, ty); }
@@ -4019,8 +4022,17 @@ void HitVertWall (void)
                         }
                 }
                 col_dark_room = IsCellDark(tx, ty);
-                DrawWallSliceWithUpper(pixx, cur_floorz, wall_top, wh, wallpic, texture,
-                                       (col_blend_level > 0) ? other_pic : -1, col_ytop, col_ybot);
+                if (is_door_jamb && wall_top > cur_floorz + TILE_UNIT_HEIGHT && wallpic >= DOORWALL)
+                {
+                        short split_z = (short)(cur_floorz + TILE_UNIT_HEIGHT);
+                        int up_idx = PlainWallTile(tilehit & ~0x40);
+                        int up_wp = (up_idx > 0) ? vertwall[up_idx] : wallpic;
+                        DrawWallSlice(pixx, split_z, wall_top, wh, Pages + (up_wp << 12) + texture, col_ytop, col_ybot);
+                        DrawWallSlice(pixx, cur_floorz, split_z, wh, Pages + (wallpic << 12) + texture, col_ytop, col_ybot);
+                }
+                else
+                        DrawWallSliceWithUpper(pixx, cur_floorz, wall_top, wh, wallpic, texture,
+                                               (col_blend_level > 0) ? other_pic : -1, col_ytop, col_ybot);
                 if (sr_cur_probe != NULL && !sr_ray_dirty && !is_door_jamb && !is_niche_back &&
                     !hit_door_arch && !(tilehit & 0x40) &&
                     !(opt_edge_control && tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
@@ -4201,8 +4213,17 @@ void HitHorizWall (void)
                         }
                 }
                 col_dark_room = IsCellDark(tx, ty);
-                DrawWallSliceWithUpper(pixx, cur_floorz, wall_top, wh, wallpic, texture,
-                                       (col_blend_level > 0) ? other_pic : -1, col_ytop, col_ybot);
+                if (is_door_jamb && wall_top > cur_floorz + TILE_UNIT_HEIGHT && wallpic >= DOORWALL)
+                {
+                        short split_z = (short)(cur_floorz + TILE_UNIT_HEIGHT);
+                        int up_idx = PlainWallTile(tilehit & ~0x40);
+                        int up_wp = (up_idx > 0) ? horizwall[up_idx] : wallpic;
+                        DrawWallSlice(pixx, split_z, wall_top, wh, Pages + (up_wp << 12) + texture, col_ytop, col_ybot);
+                        DrawWallSlice(pixx, cur_floorz, split_z, wh, Pages + (wallpic << 12) + texture, col_ytop, col_ybot);
+                }
+                else
+                        DrawWallSliceWithUpper(pixx, cur_floorz, wall_top, wh, wallpic, texture,
+                                               (col_blend_level > 0) ? other_pic : -1, col_ytop, col_ybot);
                 if (sr_cur_probe != NULL && !sr_ray_dirty && !is_door_jamb && !is_niche_back &&
                     !hit_door_arch && !(tilehit & 0x40) &&
                     !(opt_edge_control && tx >= 0 && tx < mapwidth && ty >= 0 && ty < mapheight &&
@@ -4244,7 +4265,7 @@ static boolean DoorSwingRayTestDir (int cur_tx, int cur_ty, int doornum, long en
         int dtx = doorobjlist[doornum].tilex;
         int dty = doorobjlist[doornum].tiley;
         byte edge = dooredge[doornum];
-        int sdir = doorswingdir[doornum] ? (int)doorswingdir[doornum] : ((edge == 0) ? 1 : -1);
+        int sdir = doorswingdir[doornum] ? (int)doorswingdir[doornum] : ((edge == 0) ? -1 : 1);
         double edge_ofs = (edge == 0) ? 1024.0 : 64512.0;
         double theta, cs, sn, hx, hy, lx, ly, px, py, denom, t, u;
         long hit_x, hit_y;
@@ -4456,7 +4477,8 @@ int HitHorizDoor (void)
                 }
                 if (dsp == CELL_DOOR_TOP)
                 {
-                        lift = (int)(((long)(doorposition[doornum] + 1L) * (long)TILE_UNIT_HEIGHT) >> 16);
+                        int max_lift = ((door_top > cur_ceilz) ? (cur_ceilz + 32) : cur_ceilz) - cur_floorz;
+                        lift = (int)(((long)(doorposition[doornum] + 1L) * (long)max_lift) >> 16);
                         door_bot = cur_floorz + lift;
                 }
                 col_dark_room = IsCellDark(dtx, ytile - ytilestep);
@@ -4544,7 +4566,8 @@ int HitVertDoor (void)
                 }
                 if (dsp == CELL_DOOR_TOP)
                 {
-                        lift = (int)(((long)(doorposition[doornum] + 1L) * (long)TILE_UNIT_HEIGHT) >> 16);
+                        int max_lift = ((door_top > cur_ceilz) ? (cur_ceilz + 32) : cur_ceilz) - cur_floorz;
+                        lift = (int)(((long)(doorposition[doornum] + 1L) * (long)max_lift) >> 16);
                         door_bot = cur_floorz + lift;
                 }
                 col_dark_room = IsCellDark(xtile - xtilestep, dty);
@@ -5017,6 +5040,7 @@ static void SetupPlaneScanlines(const long *dist_tbl, const long *step256_tbl,
 
 #define MAX_PLANE_MIP_CACHE 64
 static byte *plane_mip_src[MAX_PLANE_MIP_CACHE];
+static byte  plane_tex64[MAX_PLANE_MIP_CACHE][4096];
 static byte  plane_mip16[MAX_PLANE_MIP_CACHE][256];
 static byte  plane_mip8[MAX_PLANE_MIP_CACHE][64];
 static int   plane_mip_cnt = 0;
@@ -5036,10 +5060,10 @@ static void BuildRgb444PalLUT(void)
    rgb444_lut_built = true;
 }
 
-static void GetOrBuildPlaneMip(byte *src64, byte **out16, byte **out8)
+static void GetOrBuildPlaneMip(byte *src64, byte **out64, byte **out16, byte **out8)
 {
    int i, x, y, dx, dy;
-   byte *m16, *m8;
+   byte *t64, *m16, *m8;
    if(plane_mip_pages != Pages)
    {
       plane_mip_cnt = 0;
@@ -5049,6 +5073,7 @@ static void GetOrBuildPlaneMip(byte *src64, byte **out16, byte **out8)
    {
       if(plane_mip_src[i] == src64)
       {
+         *out64 = plane_tex64[i];
          *out16 = plane_mip16[i];
          *out8 = plane_mip8[i];
          return;
@@ -5056,6 +5081,7 @@ static void GetOrBuildPlaneMip(byte *src64, byte **out16, byte **out8)
    }
    if(plane_mip_cnt >= MAX_PLANE_MIP_CACHE)
    {
+      *out64 = plane_tex64[0];
       *out16 = plane_mip16[0];
       *out8 = plane_mip8[0];
       return;
@@ -5063,8 +5089,24 @@ static void GetOrBuildPlaneMip(byte *src64, byte **out16, byte **out8)
    BuildRgb444PalLUT();
    i = plane_mip_cnt++;
    plane_mip_src[i] = src64;
+   t64 = plane_tex64[i];
    m16 = plane_mip16[i];
    m8 = plane_mip8[i];
+   /* Strip VSWAP wall-block edge bevel lines so tiled floors/ceilings have no 1-texel seams */
+   memcpy(t64, src64, 4096);
+   for(x = 0; x < 64; x++)
+   {
+      int base = x << 6;
+      t64[base + 0]  = t64[base + 2];
+      t64[base + 1]  = t64[base + 2];
+      t64[base + 62] = t64[base + 60];
+      t64[base + 63] = t64[base + 60];
+   }
+   for(y = 0; y < 64; y++)
+   {
+      t64[(0 << 6) + y]  = t64[(1 << 6) + y];
+      t64[(63 << 6) + y] = t64[(62 << 6) + y];
+   }
    for(x = 0; x < 16; x++)
    {
       for(y = 0; y < 16; y++)
@@ -5072,7 +5114,7 @@ static void GetOrBuildPlaneMip(byte *src64, byte **out16, byte **out8)
          int sr = 0, sg = 0, sb = 0;
          for(dx = 0; dx < 4; dx++)
          {
-            const byte *colp = src64 + (((x << 2) + dx) << 6) + (y << 2);
+            const byte *colp = t64 + (((x << 2) + dx) << 6) + (y << 2);
             for(dy = 0; dy < 4; dy++)
             {
                byte c = colp[dy];
@@ -5102,6 +5144,7 @@ static void GetOrBuildPlaneMip(byte *src64, byte **out16, byte **out8)
          m8[(x << 3) | y] = rgb444_pal_lut[((sr >> 4) << 8) | ((sg >> 4) << 4) | (sb >> 4)];
       }
    }
+   *out64 = t64;
    *out16 = m16;
    *out8 = m8;
 }
@@ -5217,8 +5260,7 @@ static void DrawTexturedFloor(void)
 
         for (a = 0; a < NUMAREAS; a++)
         {
-                area_ftex[a] = Pages + (area_floor_tex[a] << 12);
-                GetOrBuildPlaneMip(area_ftex[a], &area_ftex16[a], &area_ftex8[a]);
+                GetOrBuildPlaneMip(Pages + (area_floor_tex[a] << 12), &area_ftex[a], &area_ftex16[a], &area_ftex8[a]);
                 area_dark[a] = opt_room_light && !area_has_lamp[a];
         }
 
@@ -5713,7 +5755,7 @@ void ScaleShape (int xcenter, int shapenum, unsigned height)
 
         pixheight=scale*2;
         actx=xcenter-scale;
-        upperedge=viewheight/2-(int)(((long)(cur_sprite_z+64-cur_viewz)*(long)height)/256L);
+        upperedge = viewheight / 2 - scale;
 
         cmdptr=(word *) shape->dataofs;
 
@@ -5901,7 +5943,7 @@ void SimpleScaleShape (int xcenter, int shapenum, unsigned height)
 
         pixheight=scale*2;
         actx=xcenter-scale;
-        upperedge=viewheight/2-(int)(((long)(cur_sprite_z+64-cur_viewz)*(long)height)/256L);
+        upperedge = viewheight / 2 - scale;
 
         cmdptr=shape->dataofs;
 

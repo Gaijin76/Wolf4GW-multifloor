@@ -417,21 +417,7 @@ void OpenDoor (int door)
                 int dty = doorobjlist[door].tiley;
                 if (tileheight[dtx][dty].special == CELL_DOOR_SWING)
                 {
-                        if (doorswingdir[door] == 0 && player)
-                        {
-                                if (doorobjlist[door].vertical)
-                                {
-                                        long cx = ((long)dtx << TILESHIFT) + 0x8000L;
-                                        doorswingdir[door] = (player->x < cx) ? 1 : -1;
-                                }
-                                else
-                                {
-                                        long cy = ((long)dty << TILESHIFT) + 0x8000L;
-                                        doorswingdir[door] = (player->y < cy) ? 1 : -1;
-                                }
-                        }
-                        if ((dooredge[door] == 0 && doorswingdir[door] < 0) ||
-                            (dooredge[door] == 1 && doorswingdir[door] > 0))
+                        doorswingdir[door] = (dooredge[door] == 0) ? -1 : 1;
                         {
                                 int ax = doorobjlist[door].vertical ? (dtx + doorswingdir[door]) : dtx;
                                 int ay = doorobjlist[door].vertical ? dty : (dty + doorswingdir[door]);

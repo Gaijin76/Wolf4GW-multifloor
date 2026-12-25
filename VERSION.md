@@ -1,14 +1,32 @@
 # Wolf4GW Architectural 2.5D Fork — Version History
 
-**Current Release:** **`v1.0`** (`2026-12-20`)  
-**Previous Release:** `v0.9-beta` (`2026-11-17`)  
+**Current Release:** **`v1.0.1`** (`2026-12-25`)  
+**Previous Release:** `v1.0` (`2026-12-20`)  
 **Branch:** `mod-dev` / `main`
 
 ---
 
 ## Versioning & Release History
 
-### `v1.0` — 2026-12-20 (Current Release)
+### `v1.0.1` — 2026-12-25 (Current Release)
+Bugfix release addressing rendering, doorway geometry, and sprite issues reported in `v1.0`:
+
+- **Weapon Sprite Rendering Fix (`WL_DRAW.CPP`):**
+  - Restored `SimpleScaleShape` vertical centering (`upperedge = viewheight / 2 - scale`) so the player's HUD weapon is no longer shifted off the bottom of the screen by `cur_sprite_z` / `cur_viewz`.
+- **Ceiling Vaults Over Doorways (`WL_DRAW.CPP`):**
+  - Replaced global `cur_ceilz` checks in `IsVaultSolid` / `IsWallBetweenQuarterCols` with `IsVaultSolidForCeil(nx, ny, ref_ceilz)` using each cell's `tileheight[tx][ty].ceilz` inside `BuildVaultTileCache()`, ensuring vaults extend cleanly over lowered doorways and architraves.
+- **Seamless Tiled Floors & Ceilings (`WL_DRAW.CPP`):**
+  - Added cached border-stripped `64x64` plane textures (`plane_tex64` in `GetOrBuildPlaneMip`) to eliminate 1-texel VSWAP wall-block bevel seams between adjacent floor and ceiling tiles across all mip levels (`64`/`16`/`8`).
+- **Doorway Arch, Jamb & `CELL_DOOR_TOP` Fixes (`WL_DRAW.CPP`):**
+  - Raised `CELL_DOOR_TOP` maximum lift to `cur_ceilz + 32` when `TH_ARCH_CUTOUT` is active so open top-sliding doors retract completely above the arch, and split 2nd-story door-jamb walls above `TILE_UNIT_HEIGHT` to use the flanking `PlainWallTile` texture instead of stretching `DOORWALL`.
+- **Outward `CELL_DOOR_SWING` Direction & Clearance (`WL_GAME.CPP`, `WL_ACT1.CPP`, `WL_DRAW.CPP`):**
+  - Fixed `OpenDoor` to always swing outward (`(dooredge == 0) ? -1 : 1`), corrected `open_x`/`open_y` area-copy signs and `DoorSwingRayTestDir` fallback direction, and added `IsSwingOpenSideSafe` 2x2 clearance validation with automatic `CELL_DOOR_SPLIT` fallback.
+- **Plain Upper Walls Above Decorated Tiles (`WL_GAME.CPP`):**
+  - Updated `PlainWallTile` so blue cell-bar/skeleton walls (`Tile 5` and `Tile 7`) map to plain blue brick (`8`), plus `#ifndef SPEAR` banner/switch mappings (`20 -> 17`, `21 -> 13`, `49 -> 35`).
+
+---
+
+### `v1.0` — 2026-12-20 (`7430e05`)
 Major rendering & performance release upgrading the 32-bit DOS/4GW fork from `v0.9-beta` to a full 5-part 2.5D acceleration pipeline, seam-accurate architectural geometry, and Open Watcom V2 / Pentium tuning:
 
 - **Adaptive 3-Ray Sparse DDA & Perspective Wall Merging (`WL_DRAW.CPP`):**

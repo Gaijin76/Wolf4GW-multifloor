@@ -73,6 +73,28 @@ static boolean IsCorridorSideForDoor (int tx, int ty)
                 (IsWallSolidForHeight(tx, ty - 1) && IsWallSolidForHeight(tx, ty + 1)));
 }
 
+static boolean IsSwingOpenSideSafe (int x, int y, boolean vertical, int dir)
+{
+        int sx = vertical ? (x + dir) : x;
+        int sy = vertical ? y : (y + dir);
+        int tx, ty;
+        if (sx < 1 || sx >= mapwidth - 1 || sy < 1 || sy >= mapheight - 1)
+                return false;
+        if (tilemap[sx][sy] != 0)
+                return false;
+        for (tx = sx - 1; tx <= sx + 1; tx++)
+        {
+                for (ty = sy - 1; ty <= sy + 1; ty++)
+                {
+                        if (tx == x && ty == y)
+                                continue;
+                        if (tilemap[tx][ty] & 0x80)
+                                return false;
+                }
+        }
+        return true;
+}
+
 static boolean DoorCanSwingAt (int x, int y, boolean vertical)
 {
         if (vertical)
@@ -185,11 +207,12 @@ byte PlainWallTile (byte wt)
 #ifdef SPEAR
         case 3:  case 6:           return 1;
         case 4:                    return 2;
-        case 7:                    return 5;
+        case 5:  case 7:           return 8;
         case 9:                    return 8;
         case 10: case 11: case 23: return 12;
         case 14:                   return 15;
         case 18: case 20:          return 17;
+        case 21:                   return 13;
         case 25:                   return 19;
         case 24: case 26: case 28: return 27;
         case 30: case 31: case 32: return 29;
@@ -200,16 +223,16 @@ byte PlainWallTile (byte wt)
 #else
         case 3:  case 6:           return 1;
         case 4:                    return 2;
-        case 7:                    return 5;
-        case 9:  case 41:          return 8;
+        case 5:  case 7:  case 9:  case 41: return 8;
         case 10: case 11: case 23: return 12;
         case 14:                   return 15;
-        case 18: case 38:          return 17;
+        case 18: case 20: case 38: return 17;
+        case 21:                   return 13;
         case 25:                   return 19;
         case 24: case 26: case 28: return 27;
         case 30: case 31: case 32: return 29;
         case 36: case 40:          return 34;
-        case 37: case 39: case 43: return 35;
+        case 37: case 39: case 43: case 49: return 35;
         case 47:                   return 42;
         case 52:                   return 13;
         default:                   return (wt & 63);
@@ -575,26 +598,50 @@ void InitTileHeights (void)
                                 int dnum = tilemap[x][y] & 0x7f;
                                 if (doorobjlist[dnum].vertical)
                                 {
-                                        int open_x;
-                                        dooredge[dnum] = (player && player->x < ((long)x << TILESHIFT)) ? 1 : 0;
-                                        open_x = x + ((dooredge[dnum] == 0) ? 1 : -1);
-                                        if (open_x >= 0 && open_x < mapwidth)
+                                        byte pref = (player && player->x < ((long)x << TILESHIFT)) ? 1 : 0;
+                                        int pref_dir = (pref == 0) ? -1 : 1;
+                                        if (!IsSwingOpenSideSafe(x, y, true, pref_dir))
                                         {
-                                                word oa = MAPSPOT(open_x, y, 0);
-                                                if (oa >= AREATILE && oa < AREATILE + NUMAREAS)
-                                                        MAPSPOT(x, y, 0) = oa;
+                                                if (IsSwingOpenSideSafe(x, y, true, -pref_dir))
+                                                        pref = 1 - pref;
+                                                else
+                                                        tileheight[x][y].special = CELL_DOOR_SPLIT;
+                                        }
+                                        if (tileheight[x][y].special == CELL_DOOR_SWING)
+                                        {
+                                                int open_x;
+                                                dooredge[dnum] = pref;
+                                                open_x = x + ((dooredge[dnum] == 0) ? -1 : 1);
+                                                if (open_x >= 0 && open_x < mapwidth)
+                                                {
+                                                        word oa = MAPSPOT(open_x, y, 0);
+                                                        if (oa >= AREATILE && oa < AREATILE + NUMAREAS)
+                                                                MAPSPOT(x, y, 0) = oa;
+                                                }
                                         }
                                 }
                                 else
                                 {
-                                        int open_y;
-                                        dooredge[dnum] = (player && player->y < ((long)y << TILESHIFT)) ? 1 : 0;
-                                        open_y = y + ((dooredge[dnum] == 0) ? 1 : -1);
-                                        if (open_y >= 0 && open_y < mapheight)
+                                        byte pref = (player && player->y < ((long)y << TILESHIFT)) ? 1 : 0;
+                                        int pref_dir = (pref == 0) ? -1 : 1;
+                                        if (!IsSwingOpenSideSafe(x, y, false, pref_dir))
                                         {
-                                                word oa = MAPSPOT(x, open_y, 0);
-                                                if (oa >= AREATILE && oa < AREATILE + NUMAREAS)
-                                                        MAPSPOT(x, y, 0) = oa;
+                                                if (IsSwingOpenSideSafe(x, y, false, -pref_dir))
+                                                        pref = 1 - pref;
+                                                else
+                                                        tileheight[x][y].special = CELL_DOOR_SPLIT;
+                                        }
+                                        if (tileheight[x][y].special == CELL_DOOR_SWING)
+                                        {
+                                                int open_y;
+                                                dooredge[dnum] = pref;
+                                                open_y = y + ((dooredge[dnum] == 0) ? -1 : 1);
+                                                if (open_y >= 0 && open_y < mapheight)
+                                                {
+                                                        word oa = MAPSPOT(x, open_y, 0);
+                                                        if (oa >= AREATILE && oa < AREATILE + NUMAREAS)
+                                                                MAPSPOT(x, y, 0) = oa;
+                                                }
                                         }
                                 }
                         }

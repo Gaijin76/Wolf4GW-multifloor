@@ -1,6 +1,15 @@
 # Changelog
 
-All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0`**, compared against upstream `origin/main` and previous `v0.9-beta`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.1`**, compared against upstream `origin/main` and previous `v1.0`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+
+## [v1.0.1] — 2026-12-25
+### Fixed
+- **Missing HUD Weapon (`WL_DRAW.CPP`)**: Restored `SimpleScaleShape` vertical centering (`upperedge = viewheight / 2 - scale`) so player weapons are not clipped below the viewport.
+- **Missing Ceiling Vaults Over Doorways (`WL_DRAW.CPP`)**: Introduced `IsVaultSolidForCeil(nx, ny, ref_ceilz)` in `BuildVaultTileCache` and `IsWallBetweenQuarterCols` so room vaults properly contact lowered doorways and architraves during map-load caching.
+- **1-Texel Floor & Ceiling Tile Seams (`WL_DRAW.CPP`)**: Added cached border-stripped `64x64` copies (`plane_tex64`) in `GetOrBuildPlaneMip` to strip VSWAP wall-edge bevel lines on tiled floors and ceilings across 64/16/8 mip levels.
+- **Outward `CELL_DOOR_SWING` Swing & Clearance (`WL_ACT1.CPP`, `WL_GAME.CPP`, `WL_DRAW.CPP`)**: Fixed `OpenDoor` to always swing outward (`(dooredge == 0) ? -1 : 1`) instead of inward into the doorway arch, corrected `open_x`/`open_y` area-copy signs and `DoorSwingRayTestDir` fallback direction, and added `IsSwingOpenSideSafe` 2x2 clearance validation with `CELL_DOOR_SPLIT` fallback.
+- **Doorway Arch & Jamb Rendering (`WL_DRAW.CPP`)**: Fixed `CELL_DOOR_TOP` lift range under `TH_ARCH_CUTOUT` (`cur_ceilz + 32`) so open doors retract cleanly above the arch, and rendered 2nd-story door-jamb walls above `z = 64` with the flanking `PlainWallTile`.
+- **Decorated Cell Wall Upper Repetition (`WL_GAME.CPP`)**: Fixed `PlainWallTile` so blue cell-bar/skeleton walls (`Tile 5` and `Tile 7`) map to plain blue brick (`8`), along with `20 -> 17`, `21 -> 13`, and `49 -> 35`.
 
 ## [v1.0] — 2026-12-20
 ### Added / Changed

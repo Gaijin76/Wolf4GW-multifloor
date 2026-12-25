@@ -854,6 +854,51 @@ static void BuildWhLUT(void)
    wh_lut_hn = heightnumerator;
 }
 
+static unsigned long isqrt32(unsigned long n)
+{
+   unsigned long res = 0;
+   unsigned long bit = 1UL << 30;
+   while(bit > n) bit >>= 2;
+   while(bit != 0)
+   {
+      if(n >= res + bit)
+      {
+         n -= res + bit;
+         res = (res >> 1) + bit;
+      }
+      else
+         res >>= 1;
+      bit >>= 2;
+   }
+   return res;
+}
+
+static unsigned long isqrt64(unsigned __int64 n)
+{
+   unsigned __int64 res = 0;
+   unsigned __int64 bit = (unsigned __int64)1 << 62;
+   while(bit > n) bit >>= 2;
+   while(bit != 0)
+   {
+      if(n >= res + bit)
+      {
+         n -= res + bit;
+         res = (res >> 1) + bit;
+      }
+      else
+         res >>= 1;
+      bit >>= 2;
+   }
+   return (unsigned long)res;
+}
+
+static const byte atan_oct_lut[65] = {
+   0, 1, 1, 2, 3, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 9,
+   10, 11, 11, 12, 12, 13, 13, 14, 15, 15, 16, 16, 17, 17, 18, 18,
+   19, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 24, 25, 25, 25, 26,
+   26, 27, 27, 27, 28, 28, 29, 29, 29, 30, 30, 30, 31, 31, 31, 32, 32
+};
+
 static void BuildFastMathLUTs(void)
 {
    int i, j;
@@ -1293,13 +1338,13 @@ static int VaultDistToDiagCorner(int tx, int ty, int ux_raw, int uy_raw, int dia
       {
          int ax = (dx < 0) ? -dx : dx, ay = dy + 16;
          if(ay < 0) ay = -ay;
-         d = (ax < 81 && ay < 81) ? sqrt_lut[ax][ay] : (int)sqrt((double)(dx * dx + (dy + 16) * (dy + 16)));
+         d = (ax < 81 && ay < 81) ? sqrt_lut[ax][ay] : (int)isqrt32((unsigned long)(dx * dx + (dy + 16) * (dy + 16)));
       }
       else if(dy - dx > 16)
       {
          int ax = dx + 16, ay = (dy < 0) ? -dy : dy;
          if(ax < 0) ax = -ax;
-         d = (ax < 81 && ay < 81) ? sqrt_lut[ax][ay] : (int)sqrt((double)((dx + 16) * (dx + 16) + dy * dy));
+         d = (ax < 81 && ay < 81) ? sqrt_lut[ax][ay] : (int)isqrt32((unsigned long)((dx + 16) * (dx + 16) + dy * dy));
       }
       else
          d = ((dx + dy + 16) * 181) >> 8;
@@ -1312,7 +1357,7 @@ static int VaultDistToDiagCorner(int tx, int ty, int ux_raw, int uy_raw, int dia
       else
       {
          int ax = (dx < 0) ? -dx : dx, ay = (dy < 0) ? -dy : dy;
-         d = (ax < 81 && ay < 81) ? sqrt_lut[ax][ay] : (int)sqrt((double)(dx * dx + dy * dy));
+         d = (ax < 81 && ay < 81) ? sqrt_lut[ax][ay] : (int)isqrt32((unsigned long)(dx * dx + dy * dy));
       }
       *out_vtex = (dx > dy) ? dy : dx;
    }
@@ -1387,7 +1432,7 @@ static int VaultFilletDist(int tx, int ty, int ux_raw, int uy_raw)
    dy = cy - uy_raw;
    {
       int ax = (dx < 0) ? -dx : dx, ay = (dy < 0) ? -dy : dy;
-      dist = R - ((ax < 81 && ay < 81) ? (int)sqrt_lut[ax][ay] : (int)sqrt((double)(dx * dx + dy * dy)));
+      dist = R - ((ax < 81 && ay < 81) ? (int)sqrt_lut[ax][ay] : (int)isqrt32((unsigned long)(dx * dx + dy * dy)));
    }
    return (dist < 0) ? 0 : dist;
 }
@@ -1481,7 +1526,7 @@ static void BuildVaultTileCache(void)
       int cdx = (cx_e), cdy = (cy_e); \
       int adx = (cdx < 0) ? -cdx : cdx, ady = (cdy < 0) ? -cdy : cdy; \
       int dd = use_lin ? ((cdx > cdy) ? cdx : cdy) \
-                       : ((adx < 81 && ady < 81) ? (int)sqrt_lut[adx][ady] : (int)sqrt((double)(cdx * cdx + cdy * cdy))); \
+                       : ((adx < 81 && ady < 81) ? (int)sqrt_lut[adx][ady] : (int)isqrt32((unsigned long)(cdx * cdx + cdy * cdy))); \
       if(dd < 0) dd = 0; \
       if(dd < d_min) { d_min = dd; wpic = (wp); v_tex = (cdx > cdy) ? cdy : cdx; } \
    }
@@ -2574,7 +2619,7 @@ static int PickArchTextureHoriz(int nx, int ny)
    return horizwall[1];
 }
 
-static boolean ComputeRadialFilletAt(long cx, long cy, double R, long hitx, long hity, long *outx, long *outy);
+static boolean ComputeRadialFilletAt(long cx, long cy, long R, long hitx, long hity, long *outx, long *outy);
 static int CalcHeightAtPoint(long ox, long oy);
 
 static void ElbowRadialTex(long sx, long sy, long cx, long cy, int *out_r, int *out_v, boolean *out_use_x)
@@ -2623,7 +2668,7 @@ static void DrawElbowVault(int tx, int ty, long x0, long y0, long x1, long y1)
    else if(f & FILLET_NE) { cy += TILEGLOBAL; }
    else if(f & FILLET_SW) { cx += TILEGLOBAL; }
 
-   if(opt_edge_control && ComputeRadialFilletAt(cx, cy, 65536.0, x1, y1, &fx, &fy))
+   if(opt_edge_control && ComputeRadialFilletAt(cx, cy, 65536L, x1, y1, &fx, &fy))
    {
       x1 = fx;
       y1 = fy;
@@ -3314,35 +3359,48 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 }
 
 
-static boolean ComputeRadialFilletAt(long cx, long cy, double R, long hitx, long hity, long *outx, long *outy)
+static boolean ComputeRadialFilletAt(long cx, long cy, long R, long hitx, long hity, long *outx, long *outy)
 {
-   double dx = (double)(hitx - cx);
-   double dy = (double)(hity - cy);
-   double dist = sqrt(dx * dx + dy * dy);
-   if(dist > R)
+   long dx = hitx - cx;
+   long dy = hity - cy;
+   __int64 dist_sq = (__int64)dx * dx + (__int64)dy * dy;
+   __int64 r_sq = (__int64)R * R;
+   if(dist_sq > r_sq)
    {
-      double vx = (double)(hitx - viewx);
-      double vy = (double)(hity - viewy);
-      double px = (double)(viewx - cx);
-      double py = (double)(viewy - cy);
-      double a = vx * vx + vy * vy;
-      double b = px * vx + py * vy;
-      double c = px * px + py * py - R * R;
-      double disc = b * b - a * c;
-      if(a > 0.0 && disc >= 0.0)
+      long orig_vx = hitx - viewx;
+      long orig_vy = hity - viewy;
+      long vx = orig_vx >> 7;
+      long vy = orig_vy >> 7;
+      long px = (viewx - cx) >> 7;
+      long py = (viewy - cy) >> 7;
+      long r_s = R >> 7;
+      __int64 a = (__int64)vx * vx + (__int64)vy * vy;
+      __int64 b = (__int64)px * vx + (__int64)py * vy;
+      __int64 c = (__int64)px * px + (__int64)py * py - (__int64)r_s * r_s;
+      __int64 disc = b * b - a * c;
+      if(a > 0 && disc >= 0)
       {
-         double u = (-b + sqrt(disc)) / a;
-         if(u > 0.0 && u < 1.0)
+         __int64 sq = (__int64)isqrt64((unsigned __int64)disc);
+         __int64 num = -b + sq;
+         if(num > 0 && num < a)
          {
-            *outx = viewx + (long)(u * vx);
-            *outy = viewy + (long)(u * vy);
+            *outx = viewx + (long)((num * orig_vx) / a);
+            *outy = viewy + (long)((num * orig_vy) / a);
             return true;
          }
       }
       {
-         double s = R / dist;
-         *outx = cx + (long)(dx * s);
-         *outy = cy + (long)(dy * s);
+         long dist = (long)isqrt64((unsigned __int64)dist_sq);
+         if(dist > 0)
+         {
+            *outx = cx + (long)(((__int64)dx * R) / dist);
+            *outy = cy + (long)(((__int64)dy * R) / dist);
+         }
+         else
+         {
+            *outx = cx;
+            *outy = cy;
+         }
          return true;
       }
    }
@@ -3363,7 +3421,7 @@ static int CalcHeightAtPoint(long ox, long oy)
    return (wh <= 0) ? 800 : wh;
 }
 
-static void ApplyRadialFillet(long cx, long cy, double R)
+static void ApplyRadialFillet(long cx, long cy, long R)
 {
    long ox, oy;
    PROF_SCOPE(PROF_RADIAL_FILLET);
@@ -3378,7 +3436,7 @@ static void ApplyRadialFillet(long cx, long cy, double R)
 static void ApplyCornerFillet(int tx, int ty)
 {
    ApplyRadialFillet(((long)tx << TILESHIFT) + 0x8000L,
-                     ((long)ty << TILESHIFT) + 0x8000L, 32768.0);
+                     ((long)ty << TILESHIFT) + 0x8000L, 32768L);
 }
 
 static void ApplyFullCornerFillet(int tx, int ty, byte corner)
@@ -3388,15 +3446,15 @@ static void ApplyFullCornerFillet(int tx, int ty, byte corner)
    if(corner == FILLET_NW)      { cx += TILEGLOBAL; cy += TILEGLOBAL; }
    else if(corner == FILLET_NE) { cy += TILEGLOBAL; }
    else if(corner == FILLET_SW) { cx += TILEGLOBAL; }
-   ApplyRadialFillet(cx, cy, 65536.0);
+   ApplyRadialFillet(cx, cy, 65536L);
 }
 
 static void ApplyQuarterCol(int tx, int ty, byte corner)
 {
    long cx = (long)tx << TILESHIFT;
    long cy = (long)ty << TILESHIFT;
-   double vx, vy, px, py, a, b, c, disc, u, ix, iy;
-   double R = 32768.0;
+   long orig_vx, orig_vy, vx, vy, px, py, ix, iy;
+   __int64 a, b, c, disc, sq, num;
    PROF_SCOPE(PROF_QUARTER_COL);
    sr_ray_dirty = true;
 
@@ -3404,82 +3462,91 @@ static void ApplyQuarterCol(int tx, int ty, byte corner)
    else if(corner == FILLET_SW) { cy += TILEGLOBAL; }
    else if(corner == FILLET_SE) { cx += TILEGLOBAL; cy += TILEGLOBAL; }
 
-   vx = (double)(xintercept - viewx);
-   vy = (double)(yintercept - viewy);
-   px = (double)(viewx - cx);
-   py = (double)(viewy - cy);
-   a = vx * vx + vy * vy;
-   b = px * vx + py * vy;
-   c = px * px + py * py - R * R;
+   orig_vx = xintercept - viewx;
+   orig_vy = yintercept - viewy;
+   vx = orig_vx >> 7;
+   vy = orig_vy >> 7;
+   px = (viewx - cx) >> 7;
+   py = (viewy - cy) >> 7;
+   a = (__int64)vx * vx + (__int64)vy * vy;
+   b = (__int64)px * vx + (__int64)py * vy;
+   c = (__int64)px * px + (__int64)py * py - (256L * 256L);
 
-   if(c <= 0.0 || a <= 0.0)
+   if(c <= 0 || a <= 0)
       return;
 
    disc = b * b - a * c;
-   if(disc < 0.0)
+   if(disc < 0)
       return;
 
-   u = (-b - sqrt(disc)) / a;
-   if(u <= 0.0 || u >= 1.0)
+   sq = (__int64)isqrt64((unsigned __int64)disc);
+   num = -b - sq;
+   if(num <= 0 || num >= a)
       return;
 
-   ix = (double)viewx + u * vx;
-   iy = (double)viewy + u * vy;
+   ix = viewx + (long)((num * orig_vx) / a);
+   iy = viewy + (long)((num * orig_vy) / a);
 
-   if(corner == FILLET_NW && (ix < (double)cx || iy < (double)cy)) return;
-   if(corner == FILLET_NE && (ix > (double)cx || iy < (double)cy)) return;
-   if(corner == FILLET_SW && (ix < (double)cx || iy > (double)cy)) return;
-   if(corner == FILLET_SE && (ix > (double)cx || iy > (double)cy)) return;
+   if(corner == FILLET_NW && (ix < cx || iy < cy)) return;
+   if(corner == FILLET_NE && (ix > cx || iy < cy)) return;
+   if(corner == FILLET_SW && (ix < cx || iy > cy)) return;
+   if(corner == FILLET_SE && (ix > cx || iy > cy)) return;
 
-   xintercept = (long)ix;
-   yintercept = (long)iy;
+   xintercept = ix;
+   yintercept = iy;
 }
 
 static boolean Bevel90RayTest(int wx, int wy, byte corner, long hitx, long hity, long *outx, long *outy)
 {
-   double x0 = (double)((long)wx << TILESHIFT);
-   double y0 = (double)((long)wy << TILESHIFT);
-   double q = 16384.0;
-   double full = 65536.0;
-   double rx = (double)hitx - x0;
-   double ry = (double)hity - y0;
-   double vx = (double)(hitx - viewx);
-   double vy = (double)(hity - viewy);
-   double ax, ay, rhs, denom, u, nx, ny;
-   double xmin, xmax, ymin, ymax;
+   long x0 = (long)wx << TILESHIFT;
+   long y0 = (long)wy << TILESHIFT;
+   long q = 16384L;
+   long full = 65536L;
+   long rx = hitx - x0;
+   long ry = hity - y0;
+   long vx = hitx - viewx;
+   long vy = hity - viewy;
+   long ax, ay, rhs, denom, rhs_diff, nx, ny;
+   long xmin, xmax, ymin, ymax;
    PROF_SCOPE(PROF_BEVEL90);
    sr_ray_dirty = true;
 
-   if(corner == FILLET_NW)      { ax = 1.0;  ay = 1.0;  rhs = q;              xmin = 0.0;      xmax = q;    ymin = 0.0;      ymax = q; }
-   else if(corner == FILLET_NE) { ax = 1.0;  ay = -1.0; rhs = full - q;       xmin = full - q; xmax = full; ymin = 0.0;      ymax = q; }
-   else if(corner == FILLET_SW) { ax = -1.0; ay = 1.0;  rhs = full - q;       xmin = 0.0;      xmax = q;    ymin = full - q; ymax = full; }
-   else                         { ax = 1.0;  ay = 1.0;  rhs = 2.0 * full - q; xmin = full - q; xmax = full; ymin = full - q; ymax = full; }
+   if(corner == FILLET_NW)      { ax = 1;  ay = 1;  rhs = q;              xmin = 0;        xmax = q;    ymin = 0;        ymax = q; }
+   else if(corner == FILLET_NE) { ax = 1;  ay = -1; rhs = full - q;       xmin = full - q; xmax = full; ymin = 0;        ymax = q; }
+   else if(corner == FILLET_SW) { ax = -1; ay = 1;  rhs = full - q;       xmin = 0;        xmax = q;    ymin = full - q; ymax = full; }
+   else                         { ax = 1;  ay = 1;  rhs = 2 * full - q;   xmin = full - q; xmax = full; ymin = full - q; ymax = full; }
 
    denom = ax * vx + ay * vy;
+   rhs_diff = rhs - (ax * rx + ay * ry);
    if(corner == FILLET_NW)
    {
-      if(denom <= 0.0) return false;
+      if(denom <= 0) return false;
+      if(rhs_diff < -(denom / 10000L)) return false;
    }
    else
    {
-      if(denom >= 0.0) return false;
+      if(denom >= 0) return false;
+      if(rhs_diff > -(denom / 10000L)) return false;
    }
 
-   u = (rhs - (ax * rx + ay * ry)) / denom;
-   if(u < -0.0001)
-      return false;
-   if(u < 0.0) u = 0.0;
-
-   nx = rx + u * vx;
-   ny = ry + u * vy;
-   if(nx < xmin - 1.0 || nx > xmax + 1.0 || ny < ymin - 1.0 || ny > ymax + 1.0)
+   if((corner == FILLET_NW && rhs_diff < 0) || (corner != FILLET_NW && rhs_diff > 0))
+   {
+      nx = rx;
+      ny = ry;
+   }
+   else
+   {
+      nx = rx + (long)(((__int64)rhs_diff * vx) / denom);
+      ny = ry + (long)(((__int64)rhs_diff * vy) / denom);
+   }
+   if(nx < xmin - 1 || nx > xmax + 1 || ny < ymin - 1 || ny > ymax + 1)
       return false;
 
    if(nx < xmin) nx = xmin;
    if(nx > xmax) nx = xmax;
-   ny = (rhs - ax * nx) / ay;
-   *outx = (long)(x0 + nx);
-   *outy = (long)(y0 + ny);
+   ny = (rhs - ax * nx) * ay;
+   *outx = x0 + nx;
+   *outy = y0 + ny;
    return true;
 }
 
@@ -3495,63 +3562,83 @@ static void ApplyBevel90(int wx, int wy, byte corner)
 
 static boolean PillarRayTest(int wx, int wy, long hitx, long hity, long *outx, long *outy)
 {
-   double cx = (double)(((long)wx << TILESHIFT) + 0x8000L);
-   double cy = (double)(((long)wy << TILESHIFT) + 0x8000L);
-   double R = 32768.0;
-   double vx = (double)(hitx - viewx);
-   double vy = (double)(hity - viewy);
-   double px = (double)viewx - cx;
-   double py = (double)viewy - cy;
-   double a = vx * vx + vy * vy;
-   double b = px * vx + py * vy;
-   double c = px * px + py * py - R * R;
-   double disc, u;
+   long cx = ((long)wx << TILESHIFT) + 0x8000L;
+   long cy = ((long)wy << TILESHIFT) + 0x8000L;
+   long orig_vx = hitx - viewx;
+   long orig_vy = hity - viewy;
+   long vx = orig_vx >> 7;
+   long vy = orig_vy >> 7;
+   long px = (viewx - cx) >> 7;
+   long py = (viewy - cy) >> 7;
+   __int64 a = (__int64)vx * vx + (__int64)vy * vy;
+   __int64 b = (__int64)px * vx + (__int64)py * vy;
+   __int64 c = (__int64)px * px + (__int64)py * py - (256L * 256L);
+   __int64 disc, sq, num;
    PROF_SCOPE(PROF_PILLAR_RAY);
    sr_ray_dirty = true;
 
-   if(c <= 0.0)
+   if(c <= 0)
    {
       *outx = hitx;
       *outy = hity;
       return true;
    }
-   if(a <= 0.0)
+   if(a <= 0)
       return false;
    disc = b * b - a * c;
-   if(disc < 0.0)
+   if(disc < 0)
       return false;
-   u = (-b - sqrt(disc)) / a;
-   if(u < 0.0)
+   sq = (__int64)isqrt64((unsigned __int64)disc);
+   num = -b - sq;
+   if(num < 0)
       return false;
-   *outx = viewx + (long)(u * vx);
-   *outy = viewy + (long)(u * vy);
+   *outx = viewx + (long)((num * orig_vx) / a);
+   *outy = viewy + (long)((num * orig_vy) / a);
    return true;
 }
 
 static void ApplyPillarTex(int wx, int wy, long ox, long oy, int *wallpic, int *other_pic, int *tex_col)
 {
-   double dx = (double)(ox - (((long)wx << TILESHIFT) + 0x8000L));
-   double dy = (double)(oy - (((long)wy << TILESHIFT) + 0x8000L));
-   double adx = fabs(dx);
-   double ady = fabs(dy);
-   double ang = atan2(dy, dx) + 3.1415926535897932;
-   double ratio;
-   int t = ((int)((ang / 6.2831853071795865) * 256.0) + 32) & 63;
+   long dx = ox - (((long)wx << TILESHIFT) + 0x8000L);
+   long dy = oy - (((long)wy << TILESHIFT) + 0x8000L);
+   long adx = (dx < 0) ? -dx : dx;
+   long ady = (dy < 0) ? -dy : dy;
+   int q_ang, ang256, t;
    byte wt = tilemap[wx][wy] & 63;
    PROF_SCOPE(PROF_PILLAR_TEX);
    if(adx >= ady)
    {
       *wallpic = vertwall[wt];
       *other_pic = horizwall[wt];
-      ratio = (adx > 0.0) ? (ady / adx) : 0.0;
+      if(adx > 0)
+      {
+         int idx = (int)((ady << 6) / adx);
+         if(idx > 64) idx = 64;
+         q_ang = (int)atan_oct_lut[idx];
+         col_blend_level = (int)((ady * 4L + (adx >> 1)) / adx);
+      }
+      else
+      {
+         q_ang = 0;
+         col_blend_level = 0;
+      }
    }
    else
    {
       *wallpic = horizwall[wt];
       *other_pic = vertwall[wt];
-      ratio = (ady > 0.0) ? (adx / ady) : 0.0;
+      {
+         int idx = (int)((adx << 6) / ady);
+         if(idx > 64) idx = 64;
+         q_ang = 64 - (int)atan_oct_lut[idx];
+         col_blend_level = (int)((adx * 4L + (ady >> 1)) / ady);
+      }
    }
-   col_blend_level = (int)(ratio * 4.0 + 0.5);
+   if(dx >= 0)
+      ang256 = (dy >= 0) ? (128 + q_ang) : (128 - q_ang);
+   else
+      ang256 = (dy >= 0) ? (256 - q_ang) : q_ang;
+   t = (ang256 + 32) & 63;
    if(col_blend_level > 4) col_blend_level = 4;
    *tex_col = t << 6;
 }

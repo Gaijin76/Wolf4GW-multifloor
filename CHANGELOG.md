@@ -1,6 +1,10 @@
 # Changelog
 
-All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.4`**, compared against upstream `origin/main` and previous `v1.0.3`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.5`**, compared against upstream `origin/main` and previous `v1.0.4`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+
+## [v1.0.5] — 2026-12-26
+### Changed / Optimized
+- **Integer / Fixed-Point Special-Cell Raycasting (`WL_DRAW.CPP`)**: Replaced `double`, `sqrt()`, `atan2()`, and `fabs()` in `ComputeRadialFilletAt`, `ApplyQuarterCol`, `Bevel90RayTest`, `PillarRayTest`, `ApplyPillarTex`, and `sqrt_lut` fallbacks with `__int64` arithmetic, `isqrt32`/`isqrt64`, and a 65-entry octant `atan_oct_lut` to avoid FPU overhead on 386/486/Pentium systems.
 
 ## [v1.0.4] — 2026-12-25
 ### Fixed

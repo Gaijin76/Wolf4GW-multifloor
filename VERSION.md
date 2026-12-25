@@ -1,14 +1,20 @@
 # Wolf4GW Architectural 2.5D Fork — Version History
 
-**Current Release:** **`v1.0.4`** (`2026-12-25`)  
-**Previous Release:** `v1.0.3` (`2026-12-25`)  
+**Current Release:** **`v1.0.5`** (`2026-12-26`)  
+**Previous Release:** `v1.0.4` (`2026-12-25`)  
 **Branch:** `mod-dev` / `main`
 
 ---
 
 ## Versioning & Release History
 
-### `v1.0.4` — 2026-12-25 (Current Release)
+### `v1.0.5` — 2026-12-26 (Current Release)
+- **Integer / Fixed-Point Special-Cell Raycasting (`WL_DRAW.CPP`):**
+  - Replaced `double`, `sqrt()`, `atan2()`, and `fabs()` in `ComputeRadialFilletAt`, `ApplyQuarterCol`, `Bevel90RayTest`, `PillarRayTest`, `ApplyPillarTex`, and `sqrt_lut` fallbacks with 64-bit integer arithmetic (`__int64`), `isqrt32`/`isqrt64`, and a 65-entry octant `atan_oct_lut`, eliminating per-column FPU stalls on curved fillets, quarter-columns, bevels, and cylindrical pillars.
+
+---
+
+### `v1.0.4` — 2026-12-25 (`0b07d9b`)
 - **Ceiling Lamp & Hanging Sprite Z-Offset Fix (`WL_DRAW.CPP`):**
   - Updated `ScaleShape()` to compute `upperedge` from `cur_sprite_z` and `cur_viewz` (`viewheight / 2 - (((cur_sprite_z + TILE_UNIT_HEIGHT - cur_viewz) * height) / 256L)`) instead of a hardcoded `viewheight / 2 - scale`, so ceiling-split chandeliers/lamps (`SPR_CLS_SPLIT_CEIL`) and hanging fixtures (`SPR_CLS_HANG_CEIL`) anchor flush to the ceiling while their floor glow/shadow stays on the floor.
 

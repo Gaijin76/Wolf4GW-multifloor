@@ -3361,52 +3361,92 @@ static void CheckHeightTransitionHoriz(int nx, int ny, int prev_x, int prev_y)
 
 static boolean ComputeRadialFilletAt(long cx, long cy, long R, long hitx, long hity, long *outx, long *outy)
 {
-   long dx = hitx - cx;
-   long dy = hity - cy;
-   __int64 dist_sq = (__int64)dx * dx + (__int64)dy * dy;
-   __int64 r_sq = (__int64)R * R;
-   if(dist_sq > r_sq)
+   if(!no_fpu)
    {
-      long orig_vx = hitx - viewx;
-      long orig_vy = hity - viewy;
-      long vx = orig_vx >> 7;
-      long vy = orig_vy >> 7;
-      long px = (viewx - cx) >> 7;
-      long py = (viewy - cy) >> 7;
-      long r_s = R >> 7;
-      __int64 a = (__int64)vx * vx + (__int64)vy * vy;
-      __int64 b = (__int64)px * vx + (__int64)py * vy;
-      __int64 c = (__int64)px * px + (__int64)py * py - (__int64)r_s * r_s;
-      __int64 disc = b * b - a * c;
-      if(a > 0 && disc >= 0)
+      double dx = (double)(hitx - cx);
+      double dy = (double)(hity - cy);
+      double dR = (double)R;
+      double dist = sqrt(dx * dx + dy * dy);
+      if(dist > dR)
       {
-         __int64 sq = (__int64)isqrt64((unsigned __int64)disc);
-         __int64 num = -b + sq;
-         if(num > 0 && num < a)
+         double vx = (double)(hitx - viewx);
+         double vy = (double)(hity - viewy);
+         double px = (double)(viewx - cx);
+         double py = (double)(viewy - cy);
+         double a = vx * vx + vy * vy;
+         double b = px * vx + py * vy;
+         double c = px * px + py * py - dR * dR;
+         double disc = b * b - a * c;
+         if(a > 0.0 && disc >= 0.0)
          {
-            *outx = viewx + (long)((num * orig_vx) / a);
-            *outy = viewy + (long)((num * orig_vy) / a);
+            double u = (-b + sqrt(disc)) / a;
+            if(u > 0.0 && u < 1.0)
+            {
+               *outx = viewx + (long)(u * vx);
+               *outy = viewy + (long)(u * vy);
+               return true;
+            }
+         }
+         {
+            double s = dR / dist;
+            *outx = cx + (long)(dx * s);
+            *outy = cy + (long)(dy * s);
             return true;
          }
       }
-      {
-         long dist = (long)isqrt64((unsigned __int64)dist_sq);
-         if(dist > 0)
-         {
-            *outx = cx + (long)(((__int64)dx * R) / dist);
-            *outy = cy + (long)(((__int64)dy * R) / dist);
-         }
-         else
-         {
-            *outx = cx;
-            *outy = cy;
-         }
-         return true;
-      }
+      *outx = hitx;
+      *outy = hity;
+      return false;
    }
-   *outx = hitx;
-   *outy = hity;
-   return false;
+   else
+   {
+      long dx = hitx - cx;
+      long dy = hity - cy;
+      __int64 dist_sq = (__int64)dx * dx + (__int64)dy * dy;
+      __int64 r_sq = (__int64)R * R;
+      if(dist_sq > r_sq)
+      {
+         long orig_vx = hitx - viewx;
+         long orig_vy = hity - viewy;
+         long vx = orig_vx >> 7;
+         long vy = orig_vy >> 7;
+         long px = (viewx - cx) >> 7;
+         long py = (viewy - cy) >> 7;
+         long r_s = R >> 7;
+         __int64 a = (__int64)vx * vx + (__int64)vy * vy;
+         __int64 b = (__int64)px * vx + (__int64)py * vy;
+         __int64 c = (__int64)px * px + (__int64)py * py - (__int64)r_s * r_s;
+         __int64 disc = b * b - a * c;
+         if(a > 0 && disc >= 0)
+         {
+            __int64 sq = (__int64)isqrt64((unsigned __int64)disc);
+            __int64 num = -b + sq;
+            if(num > 0 && num < a)
+            {
+               *outx = viewx + (long)((num * orig_vx) / a);
+               *outy = viewy + (long)((num * orig_vy) / a);
+               return true;
+            }
+         }
+         {
+            long dist = (long)isqrt64((unsigned __int64)dist_sq);
+            if(dist > 0)
+            {
+               *outx = cx + (long)(((__int64)dx * R) / dist);
+               *outy = cy + (long)(((__int64)dy * R) / dist);
+            }
+            else
+            {
+               *outx = cx;
+               *outy = cy;
+            }
+            return true;
+         }
+      }
+      *outx = hitx;
+      *outy = hity;
+      return false;
+   }
 }
 
 static int CalcHeightAtPoint(long ox, long oy)
@@ -3453,8 +3493,6 @@ static void ApplyQuarterCol(int tx, int ty, byte corner)
 {
    long cx = (long)tx << TILESHIFT;
    long cy = (long)ty << TILESHIFT;
-   long orig_vx, orig_vy, vx, vy, px, py, ix, iy;
-   __int64 a, b, c, disc, sq, num;
    PROF_SCOPE(PROF_QUARTER_COL);
    sr_ray_dirty = true;
 
@@ -3462,92 +3500,174 @@ static void ApplyQuarterCol(int tx, int ty, byte corner)
    else if(corner == FILLET_SW) { cy += TILEGLOBAL; }
    else if(corner == FILLET_SE) { cx += TILEGLOBAL; cy += TILEGLOBAL; }
 
-   orig_vx = xintercept - viewx;
-   orig_vy = yintercept - viewy;
-   vx = orig_vx >> 7;
-   vy = orig_vy >> 7;
-   px = (viewx - cx) >> 7;
-   py = (viewy - cy) >> 7;
-   a = (__int64)vx * vx + (__int64)vy * vy;
-   b = (__int64)px * vx + (__int64)py * vy;
-   c = (__int64)px * px + (__int64)py * py - (256L * 256L);
+   if(!no_fpu)
+   {
+      double vx = (double)(xintercept - viewx);
+      double vy = (double)(yintercept - viewy);
+      double px = (double)(viewx - cx);
+      double py = (double)(viewy - cy);
+      double R = 32768.0;
+      double a = vx * vx + vy * vy;
+      double b = px * vx + py * vy;
+      double c = px * px + py * py - R * R;
+      double disc, u, ix, iy;
 
-   if(c <= 0 || a <= 0)
-      return;
+      if(c <= 0.0 || a <= 0.0)
+         return;
+      disc = b * b - a * c;
+      if(disc < 0.0)
+         return;
+      u = (-b - sqrt(disc)) / a;
+      if(u <= 0.0 || u >= 1.0)
+         return;
+      ix = (double)viewx + u * vx;
+      iy = (double)viewy + u * vy;
 
-   disc = b * b - a * c;
-   if(disc < 0)
-      return;
+      if(corner == FILLET_NW && (ix < (double)cx || iy < (double)cy)) return;
+      if(corner == FILLET_NE && (ix > (double)cx || iy < (double)cy)) return;
+      if(corner == FILLET_SW && (ix < (double)cx || iy > (double)cy)) return;
+      if(corner == FILLET_SE && (ix > (double)cx || iy > (double)cy)) return;
 
-   sq = (__int64)isqrt64((unsigned __int64)disc);
-   num = -b - sq;
-   if(num <= 0 || num >= a)
-      return;
+      xintercept = (long)ix;
+      yintercept = (long)iy;
+   }
+   else
+   {
+      long orig_vx = xintercept - viewx;
+      long orig_vy = yintercept - viewy;
+      long vx = orig_vx >> 7;
+      long vy = orig_vy >> 7;
+      long px = (viewx - cx) >> 7;
+      long py = (viewy - cy) >> 7;
+      __int64 a = (__int64)vx * vx + (__int64)vy * vy;
+      __int64 b = (__int64)px * vx + (__int64)py * vy;
+      __int64 c = (__int64)px * px + (__int64)py * py - (256L * 256L);
+      __int64 disc, sq, num;
+      long ix, iy;
 
-   ix = viewx + (long)((num * orig_vx) / a);
-   iy = viewy + (long)((num * orig_vy) / a);
+      if(c <= 0 || a <= 0)
+         return;
+      disc = b * b - a * c;
+      if(disc < 0)
+         return;
+      sq = (__int64)isqrt64((unsigned __int64)disc);
+      num = -b - sq;
+      if(num <= 0 || num >= a)
+         return;
 
-   if(corner == FILLET_NW && (ix < cx || iy < cy)) return;
-   if(corner == FILLET_NE && (ix > cx || iy < cy)) return;
-   if(corner == FILLET_SW && (ix < cx || iy > cy)) return;
-   if(corner == FILLET_SE && (ix > cx || iy > cy)) return;
+      ix = viewx + (long)((num * orig_vx) / a);
+      iy = viewy + (long)((num * orig_vy) / a);
 
-   xintercept = ix;
-   yintercept = iy;
+      if(corner == FILLET_NW && (ix < cx || iy < cy)) return;
+      if(corner == FILLET_NE && (ix > cx || iy < cy)) return;
+      if(corner == FILLET_SW && (ix < cx || iy > cy)) return;
+      if(corner == FILLET_SE && (ix > cx || iy > cy)) return;
+
+      xintercept = ix;
+      yintercept = iy;
+   }
 }
 
 static boolean Bevel90RayTest(int wx, int wy, byte corner, long hitx, long hity, long *outx, long *outy)
 {
-   long x0 = (long)wx << TILESHIFT;
-   long y0 = (long)wy << TILESHIFT;
-   long q = 16384L;
-   long full = 65536L;
-   long rx = hitx - x0;
-   long ry = hity - y0;
-   long vx = hitx - viewx;
-   long vy = hity - viewy;
-   long ax, ay, rhs, denom, rhs_diff, nx, ny;
-   long xmin, xmax, ymin, ymax;
    PROF_SCOPE(PROF_BEVEL90);
    sr_ray_dirty = true;
-
-   if(corner == FILLET_NW)      { ax = 1;  ay = 1;  rhs = q;              xmin = 0;        xmax = q;    ymin = 0;        ymax = q; }
-   else if(corner == FILLET_NE) { ax = 1;  ay = -1; rhs = full - q;       xmin = full - q; xmax = full; ymin = 0;        ymax = q; }
-   else if(corner == FILLET_SW) { ax = -1; ay = 1;  rhs = full - q;       xmin = 0;        xmax = q;    ymin = full - q; ymax = full; }
-   else                         { ax = 1;  ay = 1;  rhs = 2 * full - q;   xmin = full - q; xmax = full; ymin = full - q; ymax = full; }
-
-   denom = ax * vx + ay * vy;
-   rhs_diff = rhs - (ax * rx + ay * ry);
-   if(corner == FILLET_NW)
+   if(!no_fpu)
    {
-      if(denom <= 0) return false;
-      if(rhs_diff < -(denom / 10000L)) return false;
+      double x0 = (double)((long)wx << TILESHIFT);
+      double y0 = (double)((long)wy << TILESHIFT);
+      double q = 16384.0;
+      double full = 65536.0;
+      double rx = (double)hitx - x0;
+      double ry = (double)hity - y0;
+      double vx = (double)(hitx - viewx);
+      double vy = (double)(hity - viewy);
+      double ax, ay, rhs, denom, u, nx, ny;
+      double xmin, xmax, ymin, ymax;
+
+      if(corner == FILLET_NW)      { ax = 1.0;  ay = 1.0;  rhs = q;              xmin = 0.0;      xmax = q;    ymin = 0.0;      ymax = q; }
+      else if(corner == FILLET_NE) { ax = 1.0;  ay = -1.0; rhs = full - q;       xmin = full - q; xmax = full; ymin = 0.0;      ymax = q; }
+      else if(corner == FILLET_SW) { ax = -1.0; ay = 1.0;  rhs = full - q;       xmin = 0.0;      xmax = q;    ymin = full - q; ymax = full; }
+      else                         { ax = 1.0;  ay = 1.0;  rhs = 2.0 * full - q; xmin = full - q; xmax = full; ymin = full - q; ymax = full; }
+
+      denom = ax * vx + ay * vy;
+      if(corner == FILLET_NW)
+      {
+         if(denom <= 0.0) return false;
+      }
+      else
+      {
+         if(denom >= 0.0) return false;
+      }
+
+      u = (rhs - (ax * rx + ay * ry)) / denom;
+      if(u < -0.0001)
+         return false;
+      if(u < 0.0) u = 0.0;
+
+      nx = rx + u * vx;
+      ny = ry + u * vy;
+      if(nx < xmin - 1.0 || nx > xmax + 1.0 || ny < ymin - 1.0 || ny > ymax + 1.0)
+         return false;
+
+      if(nx < xmin) nx = xmin;
+      if(nx > xmax) nx = xmax;
+      ny = (rhs - ax * nx) / ay;
+      *outx = (long)(x0 + nx);
+      *outy = (long)(y0 + ny);
+      return true;
    }
    else
    {
-      if(denom >= 0) return false;
-      if(rhs_diff > -(denom / 10000L)) return false;
-   }
+      long x0 = (long)wx << TILESHIFT;
+      long y0 = (long)wy << TILESHIFT;
+      long q = 16384L;
+      long full = 65536L;
+      long rx = hitx - x0;
+      long ry = hity - y0;
+      long vx = hitx - viewx;
+      long vy = hity - viewy;
+      long ax, ay, rhs, denom, rhs_diff, nx, ny;
+      long xmin, xmax, ymin, ymax;
 
-   if((corner == FILLET_NW && rhs_diff < 0) || (corner != FILLET_NW && rhs_diff > 0))
-   {
-      nx = rx;
-      ny = ry;
-   }
-   else
-   {
-      nx = rx + (long)(((__int64)rhs_diff * vx) / denom);
-      ny = ry + (long)(((__int64)rhs_diff * vy) / denom);
-   }
-   if(nx < xmin - 1 || nx > xmax + 1 || ny < ymin - 1 || ny > ymax + 1)
-      return false;
+      if(corner == FILLET_NW)      { ax = 1;  ay = 1;  rhs = q;              xmin = 0;        xmax = q;    ymin = 0;        ymax = q; }
+      else if(corner == FILLET_NE) { ax = 1;  ay = -1; rhs = full - q;       xmin = full - q; xmax = full; ymin = 0;        ymax = q; }
+      else if(corner == FILLET_SW) { ax = -1; ay = 1;  rhs = full - q;       xmin = 0;        xmax = q;    ymin = full - q; ymax = full; }
+      else                         { ax = 1;  ay = 1;  rhs = 2 * full - q;   xmin = full - q; xmax = full; ymin = full - q; ymax = full; }
 
-   if(nx < xmin) nx = xmin;
-   if(nx > xmax) nx = xmax;
-   ny = (rhs - ax * nx) * ay;
-   *outx = x0 + nx;
-   *outy = y0 + ny;
-   return true;
+      denom = ax * vx + ay * vy;
+      rhs_diff = rhs - (ax * rx + ay * ry);
+      if(corner == FILLET_NW)
+      {
+         if(denom <= 0) return false;
+         if(rhs_diff < -(denom / 10000L)) return false;
+      }
+      else
+      {
+         if(denom >= 0) return false;
+         if(rhs_diff > -(denom / 10000L)) return false;
+      }
+
+      if((corner == FILLET_NW && rhs_diff < 0) || (corner != FILLET_NW && rhs_diff > 0))
+      {
+         nx = rx;
+         ny = ry;
+      }
+      else
+      {
+         nx = rx + (long)(((__int64)rhs_diff * vx) / denom);
+         ny = ry + (long)(((__int64)rhs_diff * vy) / denom);
+      }
+      if(nx < xmin - 1 || nx > xmax + 1 || ny < ymin - 1 || ny > ymax + 1)
+         return false;
+
+      if(nx < xmin) nx = xmin;
+      if(nx > xmax) nx = xmax;
+      ny = (rhs - ax * nx) * ay;
+      *outx = x0 + nx;
+      *outy = y0 + ny;
+      return true;
+   }
 }
 
 static void ApplyBevel90(int wx, int wy, byte corner)
@@ -3564,37 +3684,71 @@ static boolean PillarRayTest(int wx, int wy, long hitx, long hity, long *outx, l
 {
    long cx = ((long)wx << TILESHIFT) + 0x8000L;
    long cy = ((long)wy << TILESHIFT) + 0x8000L;
-   long orig_vx = hitx - viewx;
-   long orig_vy = hity - viewy;
-   long vx = orig_vx >> 7;
-   long vy = orig_vy >> 7;
-   long px = (viewx - cx) >> 7;
-   long py = (viewy - cy) >> 7;
-   __int64 a = (__int64)vx * vx + (__int64)vy * vy;
-   __int64 b = (__int64)px * vx + (__int64)py * vy;
-   __int64 c = (__int64)px * px + (__int64)py * py - (256L * 256L);
-   __int64 disc, sq, num;
    PROF_SCOPE(PROF_PILLAR_RAY);
    sr_ray_dirty = true;
 
-   if(c <= 0)
+   if(!no_fpu)
    {
-      *outx = hitx;
-      *outy = hity;
+      double R = 32768.0;
+      double vx = (double)(hitx - viewx);
+      double vy = (double)(hity - viewy);
+      double px = (double)(viewx - cx);
+      double py = (double)(viewy - cy);
+      double a = vx * vx + vy * vy;
+      double b = px * vx + py * vy;
+      double c = px * px + py * py - R * R;
+      double disc, u;
+
+      if(c <= 0.0)
+      {
+         *outx = hitx;
+         *outy = hity;
+         return true;
+      }
+      if(a <= 0.0)
+         return false;
+      disc = b * b - a * c;
+      if(disc < 0.0)
+         return false;
+      u = (-b - sqrt(disc)) / a;
+      if(u < 0.0)
+         return false;
+      *outx = viewx + (long)(u * vx);
+      *outy = viewy + (long)(u * vy);
       return true;
    }
-   if(a <= 0)
-      return false;
-   disc = b * b - a * c;
-   if(disc < 0)
-      return false;
-   sq = (__int64)isqrt64((unsigned __int64)disc);
-   num = -b - sq;
-   if(num < 0)
-      return false;
-   *outx = viewx + (long)((num * orig_vx) / a);
-   *outy = viewy + (long)((num * orig_vy) / a);
-   return true;
+   else
+   {
+      long orig_vx = hitx - viewx;
+      long orig_vy = hity - viewy;
+      long vx = orig_vx >> 7;
+      long vy = orig_vy >> 7;
+      long px = (viewx - cx) >> 7;
+      long py = (viewy - cy) >> 7;
+      __int64 a = (__int64)vx * vx + (__int64)vy * vy;
+      __int64 b = (__int64)px * vx + (__int64)py * vy;
+      __int64 c = (__int64)px * px + (__int64)py * py - (256L * 256L);
+      __int64 disc, sq, num;
+
+      if(c <= 0)
+      {
+         *outx = hitx;
+         *outy = hity;
+         return true;
+      }
+      if(a <= 0)
+         return false;
+      disc = b * b - a * c;
+      if(disc < 0)
+         return false;
+      sq = (__int64)isqrt64((unsigned __int64)disc);
+      num = -b - sq;
+      if(num < 0)
+         return false;
+      *outx = viewx + (long)((num * orig_vx) / a);
+      *outy = viewy + (long)((num * orig_vy) / a);
+      return true;
+   }
 }
 
 static void ApplyPillarTex(int wx, int wy, long ox, long oy, int *wallpic, int *other_pic, int *tex_col)

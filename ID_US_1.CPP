@@ -42,8 +42,9 @@
 //	Internal variables
 #define	ConfigVersion	1
 
-static	char		*ParmStrings[] = {"TEDLEVEL","NOWAIT",0};
+static	char		*ParmStrings[] = {"TEDLEVEL","NOWAIT","NOFPU","SX",0};
 static	boolean		US_Started;
+		boolean		no_fpu = false;
 
 		boolean		Button0,Button1,
 					CursorBad;
@@ -99,6 +100,11 @@ US_Startup(void)
 
 		 case 1:
 		   NoWait = true;
+		   break;
+
+		 case 2:
+		 case 3:
+		   no_fpu = true;
 		   break;
 		}
 	}

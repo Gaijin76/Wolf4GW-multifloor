@@ -64,6 +64,7 @@ extern	boolean		ingame,		// Set by game code if a game is in progress
 					abortgame,	// Set if a game load failed
 					loadedgame,	// Set if the current game was loaded
 					NoWait,
+					no_fpu,
 					HighScoresDirty;
 extern	char		*abortprogram;	// Set to error msg if program is dying
 extern	GameDiff	restartgame;	// Normally gd_Continue, else starts game

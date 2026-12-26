@@ -1,14 +1,20 @@
 # Wolf4GW Architectural 2.5D Fork — Version History
 
-**Current Release:** **`v1.0.5`** (`2026-12-26`)  
-**Previous Release:** `v1.0.4` (`2026-12-25`)  
+**Current Release:** **`v1.0.6`** (`2026-12-26`)  
+**Previous Release:** `v1.0.5` (`2026-12-26`)  
 **Branch:** `mod-dev` / `main`
 
 ---
 
 ## Versioning & Release History
 
-### `v1.0.5` — 2026-12-26 (Current Release)
+### `v1.0.6` — 2026-12-26 (Current Release)
+- **Dual FPU / Integer Special-Cell Paths & `NOFPU`/`SX` Switch (`WL_DRAW.CPP`, `ID_US_1.CPP`, `ID_US.H`):**
+  - Restored hardware FPU (`double`) as the default path for `ComputeRadialFilletAt`, `ApplyQuarterCol`, `Bevel90RayTest`, and `PillarRayTest` (~7.7× faster per call than 64-bit software `isqrt64` + `__I8D` on Pentium/486DX/DOSBox), while keeping the `__int64`/`isqrt64` integer path selectable via command-line `NOFPU` or `SX` for 386/486SX systems without an FPU, and keeping `atan_oct_lut` + `isqrt32` active in both modes.
+
+---
+
+### `v1.0.5` — 2026-12-26 (`562f405`)
 - **Integer / Fixed-Point Special-Cell Raycasting (`WL_DRAW.CPP`):**
   - Replaced `double`, `sqrt()`, `atan2()`, and `fabs()` in `ComputeRadialFilletAt`, `ApplyQuarterCol`, `Bevel90RayTest`, `PillarRayTest`, `ApplyPillarTex`, and `sqrt_lut` fallbacks with 64-bit integer arithmetic (`__int64`), `isqrt32`/`isqrt64`, and a 65-entry octant `atan_oct_lut`, eliminating per-column FPU stalls on curved fillets, quarter-columns, bevels, and cylindrical pillars.
 

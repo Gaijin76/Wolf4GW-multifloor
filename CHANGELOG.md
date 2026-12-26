@@ -1,6 +1,10 @@
 # Changelog
 
-All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.5`**, compared against upstream `origin/main` and previous `v1.0.4`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.6`**, compared against upstream `origin/main` and previous `v1.0.5`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+
+## [v1.0.6] — 2026-12-26
+### Changed / Added
+- **Dual FPU / Integer Special-Cell Paths & `NOFPU` / `SX` Switch (`WL_DRAW.CPP`, `ID_US_1.CPP`, `ID_US.H`)**: Restored hardware FPU (`double`) as the default path for special-cell raycasting (`ComputeRadialFilletAt`, `ApplyQuarterCol`, `Bevel90RayTest`, `PillarRayTest`), while keeping the `__int64` / `isqrt64` integer fallback selectable via command-line `NOFPU` or `SX` for 386/486SX CPUs without a math coprocessor (retaining `atan_oct_lut` and `isqrt32` in both modes).
 
 ## [v1.0.5] — 2026-12-26
 ### Changed / Optimized

@@ -488,6 +488,13 @@ boolean opt_room_light = true;
 boolean opt_floors = true;
 boolean opt_high_ceil = true;
 int opt_vault = 1;
+int opt_half_cols = 3;
+boolean opt_pano = true;
+static boolean half_active_now = false;
+static long prev_half_vx = -1, prev_half_vy = -1;
+static int prev_half_va = -1;
+static int half_idle_tics = 100;
+static int p2_clip_x0 = 0, p2_clip_x1 = MAXVIEWWIDTH - 1;
 
 static short cur_floorz, cur_ceilz, cur_viewz, arch_niche_ceilz;
 static int col_ytop, col_ybot;
@@ -899,9 +906,22 @@ static const byte atan_oct_lut[65] = {
    26, 27, 27, 27, 28, 28, 29, 29, 29, 30, 30, 30, 31, 31, 31, 32, 32
 };
 
+static byte vault_lut_u[33];
+static byte vault_lut_z[33];
+static byte vault_lut_v[33];
+
 static void BuildFastMathLUTs(void)
 {
    int i, j;
+   for(i = 0; i <= 32; i++)
+   {
+      int u = 32 - (int)(32.0 * cos((double)i * 3.1415926535897932 / 32.0) + 0.5);
+      if(u < 0) u = 0;
+      else if(u > 63) u = 63;
+      vault_lut_u[i] = (byte)u;
+      vault_lut_z[i] = arch_offset[u];
+      vault_lut_v[i] = (byte)((i * 63) / 32);
+   }
    for(i = 0; i < 81; i++)
       for(j = 0; j < 81; j++)
          sqrt_lut[i][j] = (byte)sqrt((double)(i * i + j * j));
@@ -2279,6 +2299,8 @@ static void ProjectAndDrawVaultQuad(const vq_vert_t in_v[4], int wpic, boolean v
       }
    }
 
+   if(min_x < p2_clip_x0) min_x = p2_clip_x0;
+   if(max_x > p2_clip_x1) max_x = p2_clip_x1;
    if(min_x > max_x)
       return;
 
@@ -2643,6 +2665,61 @@ static void ElbowRadialTex(long sx, long sy, long cx, long cy, int *out_r, int *
    *out_use_x = (dx_w >= dy_w);
 }
 
+static boolean ComputeRadialFilletNoSqrt(long cx, long cy, long R,
+                                         long x0, long y0, long x1, long y1,
+                                         long *outx, long *outy)
+{
+   long dx1 = x1 - cx, dy1 = y1 - cy;
+   __int64 r_sq = (__int64)R * R;
+   __int64 d1_sq = (__int64)dx1 * dx1 + (__int64)dy1 * dy1;
+   long dx0, dy0;
+   __int64 d0_sq;
+
+   if(d1_sq <= r_sq)
+   {
+      *outx = x1;
+      *outy = y1;
+      return false;
+   }
+
+   dx0 = x0 - cx;
+   dy0 = y0 - cy;
+   d0_sq = (__int64)dx0 * dx0 + (__int64)dy0 * dy0;
+   if(d0_sq <= r_sq)
+   {
+      long vx = x1 - x0, vy = y1 - y0;
+      long lo = 0, hi = 6, k;
+      for(k = 1; k <= 6; k++)
+      {
+         long mx = x0 + (vx * k) / 6;
+         long my = y0 + (vy * k) / 6;
+         long mdx = mx - cx, mdy = my - cy;
+         if((__int64)mdx * mdx + (__int64)mdy * mdy > r_sq)
+         {
+            lo = ((k - 1) << 16) / 6;
+            hi = (k << 16) / 6;
+            break;
+         }
+      }
+      if(k > 6) { lo = 0; hi = 65536L; }
+      for(k = 0; k < 5; k++)
+      {
+         long mid = (lo + hi) >> 1;
+         long mx = x0 + (long)(((__int64)vx * mid) >> 16);
+         long my = y0 + (long)(((__int64)vy * mid) >> 16);
+         long mdx = mx - cx, mdy = my - cy;
+         if((__int64)mdx * mdx + (__int64)mdy * mdy > r_sq)
+            hi = mid;
+         else
+            lo = mid;
+      }
+      *outx = x0 + (long)(((__int64)vx * lo) >> 16);
+      *outy = y0 + (long)(((__int64)vy * lo) >> 16);
+      return true;
+   }
+   return ComputeRadialFilletAt(cx, cy, R, x1, y1, outx, outy);
+}
+
 static void DrawElbowVault(int tx, int ty, long x0, long y0, long x1, long y1)
 {
    byte f = tilefillet[tx][ty];
@@ -2668,7 +2745,7 @@ static void DrawElbowVault(int tx, int ty, long x0, long y0, long x1, long y1)
    else if(f & FILLET_NE) { cy += TILEGLOBAL; }
    else if(f & FILLET_SW) { cx += TILEGLOBAL; }
 
-   if(opt_edge_control && ComputeRadialFilletAt(cx, cy, 65536L, x1, y1, &fx, &fy))
+   if(opt_edge_control && ComputeRadialFilletNoSqrt(cx, cy, 65536L, x0, y0, x1, y1, &fx, &fy))
    {
       x1 = fx;
       y1 = fy;
@@ -2965,6 +3042,195 @@ static void DrawArchVault(int tx, int ty, long x0, long y0, long x1, long y1)
          BuildFastMathLUTs();
       else if(wh_lut_hn != heightnumerator)
          BuildWhLUT();
+
+      if(opt_vault == 1)
+      {
+         int u0_i = (int)(u_fp >> 16);
+         int u1_i = (int)(u1_fp >> 16);
+         int v0_i = (int)(v_fp >> 16);
+         int v1_i = (int)(v1_fp >> 16);
+         int du_i = u1_i - u0_i;
+         int dv_i = v1_i - v0_i;
+         int k0 = 0, k1 = 32, kstep;
+         if(u0_i < 0) u0_i = 0; else if(u0_i > 63) u0_i = 63;
+         if(u1_i < 0) u1_i = 0; else if(u1_i > 63) u1_i = 63;
+         if(!cv_drawing_batch)
+         {
+            if(v0_i < 0) v0_i = 0; else if(v0_i > 63) v0_i = 63;
+            if(v1_i < 0) v1_i = 0; else if(v1_i > 63) v1_i = 63;
+            dv_i = v1_i - v0_i;
+         }
+         while(k0 < 32 && vault_lut_u[k0 + 1] <= u0_i) k0++;
+         while(k1 > 0 && vault_lut_u[k1 - 1] >= u1_i) k1--;
+         kstep = (u1_i >= u0_i) ? 1 : -1;
+         prev_u = u0_i;
+         prev_v_tex = v0_i;
+         prev_z_v = cur_ceilz + arch_offset[u0_i];
+         if(du_i == 0 || (du_i > -2 && du_i < 2))
+         {
+            int u = u1_i;
+            int v_tex = v1_i;
+            int z_v = cur_ceilz + arch_offset[u];
+            if(dist1 >= 1024)
+            {
+               unsigned long d9 = (unsigned long)(dist1 >> 9);
+               int wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
+               int y_v;
+               if(wh <= 0) wh = 800;
+               y_v = viewheight / 2 - (int)(((long)(z_v - cur_viewz) * (long)wh) / 256L);
+               if(y_v > col_ytop)
+               {
+                  int span = y_v - col_ytop;
+                  long inv_s = (span < 512) ? inv_span_lut[span] : (65536L / (long)span);
+                  long z_step = (long)(z_v - prev_z_v) * inv_s;
+                  long v_step = (long)(v_tex - prev_v_tex) * inv_s;
+                  long z_fp_s = ((long)prev_z_v << 16) + 0x8000L;
+                  long v_fp_s = ((long)prev_v_tex << 16) + 0x8000L;
+                  int fog_s = CalcFogShadeLevel(wh);
+                  byte *slut = NULL;
+                  int y_end = (y_v - 1 < col_ybot) ? (y_v - 1) : col_ybot;
+                  byte *vmem = vbuf + col_ytop * 80 + (pixx >> 2);
+                  int wpic = (u < 32) ? wallpic_a : wallpic_b;
+                  byte *tex_base = Pages + (wpic << 12);
+                  if(fog_s >= 0)
+                  {
+                     if(!wall_shade_built) BuildWallShadeLUT();
+                     slut = vault_dark ? dark_wall_shade_lut[fog_s] : wall_shade_lut[fog_s];
+                  }
+#ifdef USE_ASM
+                  {
+                     int cnt = y_end - col_ytop + 1;
+                     if(cnt > 0)
+                     {
+                        int mode = ((ns_corridor && u < 32) || (!ns_corridor && u >= 32)) ? 2 : 1;
+                        MarkColDrawnSpan(pixx, col_ytop, y_end);
+                        AsmDrawVaultSpan(vmem, cnt, z_fp_s, z_step, v_fp_s, v_step, tex_base,
+                                         slut ? slut : (vault_dark ? half_bright_lut : ident_lut), mode);
+                     }
+                  }
+#else
+                  {
+                     int yy;
+                     for(yy = col_ytop; yy <= y_end; yy++, vmem += 80)
+                     {
+                        int z_tex = (int)(z_fp_s >> 16);
+                        int vc = (int)(v_fp_s >> 16) & 63;
+                        int tx_row;
+                        byte pix;
+                        if(z_tex < cur_ceilz) z_tex = cur_ceilz;
+                        else if(z_tex >= cur_ceilz + 32) z_tex = cur_ceilz + 31;
+                        tx_row = z_tex & 63;
+                        if((ns_corridor && u < 32) || (!ns_corridor && u >= 32))
+                           tx_row = 63 - tx_row;
+                        pix = tex_base[(vc << 6) + tx_row];
+                        if(slut) pix = slut[pix];
+                        *vmem = pix;
+                        z_fp_s += z_step;
+                        v_fp_s += v_step;
+                     }
+                     if(y_end >= col_ytop) MarkColDrawnSpan(pixx, col_ytop, y_end);
+                  }
+#endif
+                  col_ytop = y_v;
+               }
+            }
+         }
+         else
+         {
+            int k_cur = (kstep > 0) ? (k0 + 1) : k0;
+            int k_lim = k1;
+            if(kstep < 0 && vault_lut_u[k_cur] == u0_i) k_cur--;
+            for(; (kstep > 0) ? (k_cur <= k_lim + 1) : (k_cur >= k_lim - 1); k_cur += kstep)
+            {
+               boolean is_end = (kstep > 0) ? (k_cur > k_lim) : (k_cur < k_lim);
+               int u = is_end ? u1_i : (int)vault_lut_u[k_cur];
+               int z_v = cur_ceilz + (is_end ? arch_offset[u] : (int)vault_lut_z[k_cur]);
+               long rel = (long)(u - u0_i);
+               long sdist = is_end ? dist1 : (dist0 + (rel * ddist) / du_i);
+               int v_tex = is_end ? v1_i : (v0_i + (int)((rel * dv_i) / du_i));
+               unsigned long d9;
+               int wh, y_v, y_end, wpic;
+               byte *vmem;
+
+               if(!is_end && ((kstep > 0) ? (u <= prev_u) : (u >= prev_u))) continue;
+               if(col_ytop > col_ybot) break;
+               if(sdist < 1024)
+               {
+                  prev_u = u;
+                  prev_v_tex = v_tex;
+                  prev_z_v = z_v;
+                  continue;
+               }
+               d9 = (unsigned long)(sdist >> 9);
+               wh = (d9 < 4096UL) ? wh_lut[d9] : (int)((heightnumerator >> 1) / (long)d9);
+               if(wh <= 0) wh = 800;
+               y_v = viewheight / 2 - (int)(((long)(z_v - cur_viewz) * (long)wh) / 256L);
+               if(y_v > col_ytop)
+               {
+                  int span = y_v - col_ytop;
+                  long inv_s = (span < 512) ? inv_span_lut[span] : (65536L / (long)span);
+                  long z_step = (long)(z_v - prev_z_v) * inv_s;
+                  long v_step = (long)(v_tex - prev_v_tex) * inv_s;
+                  long z_fp_s = ((long)prev_z_v << 16) + 0x8000L;
+                  long v_fp_s = ((long)prev_v_tex << 16) + 0x8000L;
+                  int fog_s = CalcFogShadeLevel(wh);
+                  byte *slut = NULL;
+                  byte *tex_base;
+                  if(fog_s >= 0)
+                  {
+                     if(!wall_shade_built) BuildWallShadeLUT();
+                     slut = vault_dark ? dark_wall_shade_lut[fog_s] : wall_shade_lut[fog_s];
+                  }
+                  wpic = (u < 32) ? wallpic_a : wallpic_b;
+                  y_end = (y_v - 1 < col_ybot) ? (y_v - 1) : col_ybot;
+                  vmem = vbuf + col_ytop * 80 + (pixx >> 2);
+                  tex_base = Pages + (wpic << 12);
+#ifdef USE_ASM
+                  {
+                     int cnt = y_end - col_ytop + 1;
+                     if(cnt > 0)
+                     {
+                        int mode = ((ns_corridor && u < 32) || (!ns_corridor && u >= 32)) ? 2 : 1;
+                        MarkColDrawnSpan(pixx, col_ytop, y_end);
+                        AsmDrawVaultSpan(vmem, cnt, z_fp_s, z_step, v_fp_s, v_step, tex_base,
+                                         slut ? slut : (vault_dark ? half_bright_lut : ident_lut), mode);
+                     }
+                  }
+#else
+                  {
+                     int yy;
+                     for(yy = col_ytop; yy <= y_end; yy++, vmem += 80)
+                     {
+                        int z_tex = (int)(z_fp_s >> 16);
+                        int vc = (int)(v_fp_s >> 16) & 63;
+                        int tx_row;
+                        byte pix;
+                        if(z_tex < cur_ceilz) z_tex = cur_ceilz;
+                        else if(z_tex >= cur_ceilz + 32) z_tex = cur_ceilz + 31;
+                        tx_row = z_tex & 63;
+                        if((ns_corridor && u < 32) || (!ns_corridor && u >= 32))
+                           tx_row = 63 - tx_row;
+                        pix = tex_base[(vc << 6) + tx_row];
+                        if(slut) pix = slut[pix];
+                        *vmem = pix;
+                        z_fp_s += z_step;
+                        v_fp_s += v_step;
+                     }
+                     if(y_end >= col_ytop) MarkColDrawnSpan(pixx, col_ytop, y_end);
+                  }
+#endif
+                  col_ytop = y_v;
+                  if(col_ytop > col_ybot) break;
+               }
+               prev_u = u;
+               prev_v_tex = v_tex;
+               prev_z_v = z_v;
+               if(is_end) break;
+            }
+         }
+         return;
+      }
+
       for(k = 1; k <= steps; k++, dist += step_dist)
       {
          unsigned long d9;
@@ -7551,14 +7817,15 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
             long wh_fp = (long)(w * 65536.0) + 0x8000L;
             long dwh_fp = (long)(dw * 65536.0);
             int c_end = col + n_sub;
-            for (; col < c_end; col++)
+            while (col < c_end)
             {
                 int wh_c = (int)(wh_fp >> 16);
                 int tc = ((int)(u_fp >> 16)) & 63;
+                boolean do_pair = (half_active_now && ((col & 1) == 0) && (col + 1 < c_end));
                 if (wh_c <= 0) wh_c = 1;
                 if (flip_u) tc = 63 - tc;
 
-                VGAMAPMASK(1 << (col & 3));
+                VGAMAPMASK(do_pair ? (((col & 3) == 0) ? 0x03 : 0x0C) : (1 << (col & 3)));
                 pixx = col;
                 wallheight[col] = wh_c;
                 col_uncov_top = 0;
@@ -7581,8 +7848,31 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                                        tc << 6, -1, 0, viewheight - 1);
                 FinalizeColSpan(col);
 
-                u_fp += du_fp;
-                wh_fp += dwh_fp;
+                if (do_pair)
+                {
+                    int c2 = col + 1;
+                    wallheight[c2] = wh_c;
+                    col_ceil_cnt[c2] = 0;
+                    col_vocc_cnt[c2] = 0;
+                    col_floor_y0[c2] = col_floor_y0[col];
+                    col_floor_cap[c2] = col_floor_cap[col];
+                    col_ceil_cap[c2] = col_ceil_cap[col];
+                    col_topdoor_wh[c2] = 0;
+                    col_topdoor_y[c2] = 0;
+                    col_botdoor_wh[c2] = 0;
+                    col_botdoor_y[c2] = viewheight;
+                    col_uncov_top = 0;
+                    FinalizeColSpan(c2);
+                    u_fp += du_fp * 2;
+                    wh_fp += dwh_fp * 2;
+                    col += 2;
+                }
+                else
+                {
+                    u_fp += du_fp;
+                    wh_fp += dwh_fp;
+                    col++;
+                }
             }
             w = w1;
             uw += (double)n_sub * duw;
@@ -7591,10 +7881,11 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
         {
             int wh_c = (int)(w + 0.5);
             int tc = ((int)((w > 1e-4) ? (uw / w) : (double)pL->u_cont)) & 63;
+            boolean do_pair = (half_active_now && ((col & 1) == 0) && (col + 1 <= x_end));
             if (wh_c <= 0) wh_c = 1;
             if (flip_u) tc = 63 - tc;
 
-            VGAMAPMASK(1 << (col & 3));
+            VGAMAPMASK(do_pair ? (((col & 3) == 0) ? 0x03 : 0x0C) : (1 << (col & 3)));
             pixx = col;
             wallheight[col] = wh_c;
             col_uncov_top = 0;
@@ -7617,9 +7908,31 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                                    tc << 6, -1, 0, viewheight - 1);
             FinalizeColSpan(col);
 
-            w += dw;
-            uw += duw;
-            col++;
+            if (do_pair)
+            {
+                int c2 = col + 1;
+                wallheight[c2] = wh_c;
+                col_ceil_cnt[c2] = 0;
+                col_vocc_cnt[c2] = 0;
+                col_floor_y0[c2] = col_floor_y0[col];
+                col_floor_cap[c2] = col_floor_cap[col];
+                col_ceil_cap[c2] = col_ceil_cap[col];
+                col_topdoor_wh[c2] = 0;
+                col_topdoor_y[c2] = 0;
+                col_botdoor_wh[c2] = 0;
+                col_botdoor_y[c2] = viewheight;
+                col_uncov_top = 0;
+                FinalizeColSpan(c2);
+                w += dw * 2.0;
+                uw += duw * 2.0;
+                col += 2;
+            }
+            else
+            {
+                w += dw;
+                uw += duw;
+                col++;
+            }
         }
     }
 
@@ -7673,10 +7986,10 @@ static void ProcessSparseInterval(int x_L, int x_R, const sr_probe_t *pL, const 
 
 #define SR_COARSE_DIVS 24
 
-void AsmRefresh()
+static void AsmRefreshRange(int x_lo, int x_hi)
 {
-    int xs[SR_COARSE_DIVS + 1];
-    sr_probe_t probes[SR_COARSE_DIVS + 1];
+    static int xs[SR_COARSE_DIVS + 1];
+    static sr_probe_t probes[SR_COARSE_DIVS + 1];
     int i;
 
     span_half_h = viewheight >> 1;
@@ -7690,11 +8003,25 @@ void AsmRefresh()
     span_ceil_max_y[1] = -1;
     span_ceil_max_y[2] = -1;
 
-    BuildColNoMergePref();
-
-    if (viewwidth <= SR_COARSE_DIVS + 2)
+    if (x_lo > 0 || x_hi < viewwidth - 1)
     {
         for (i = 0; i < viewwidth; i++)
+        {
+            if (i < x_lo || i > x_hi)
+            {
+                col_floor_y0[i] = (short)viewheight;
+                col_floor_cap[i] = (short)viewheight;
+                col_ceil_cap[i] = 0;
+                col_ceil_cnt[i] = 0;
+            }
+        }
+    }
+
+    BuildColNoMergePref();
+
+    if (x_hi - x_lo <= SR_COARSE_DIVS + 2)
+    {
+        for (i = x_lo; i <= x_hi; i++)
             TraceAndRenderColumn(i, NULL);
         sr_cur_probe = NULL;
         return;
@@ -7702,7 +8029,7 @@ void AsmRefresh()
 
     for (i = 0; i <= SR_COARSE_DIVS; i++)
     {
-        xs[i] = (i * (viewwidth - 1)) / SR_COARSE_DIVS;
+        xs[i] = x_lo + (i * (x_hi - x_lo)) / SR_COARSE_DIVS;
         TraceAndRenderColumn(xs[i], &probes[i]);
     }
 
@@ -7730,25 +8057,225 @@ void AsmRefresh()
     sr_cur_probe = NULL;
 }
 
-/*
-====================
-=
-= WallRefresh
-=
-====================
-*/
-
-void WallRefresh (void)
+void AsmRefresh()
 {
-//
-// set up variables for this view
-//
+    AsmRefreshRange(0, viewwidth - 1);
+}
+
+#define PANO_COLS (MAXVIEWWIDTH * 3 / 2)
+#define PANO_H    200
+static byte pano_pix[PANO_COLS * PANO_H];
+static word pano_angle[PANO_COLS];
+static short pano_drawn_x[PANO_COLS];
+static short pano_wh[PANO_COLS];
+static int pano_first = 0, pano_count = 0, pano_limit = 0;
+static int pano_vw = -1, pano_vh = -1;
+static long pano_px = -1, pano_py = -1;
+static short pano_vz = -1;
+static int pano_va = -1;
+static int pano_idle_tics = 0;
+static boolean pano_dirty_exact = false;
+static word pano_turn[MAXVIEWWIDTH];
+static long pano_cos[MAXVIEWWIDTH];
+
+static void PanoReset(void)
+{
+    int x;
+    if (pano_vw == viewwidth && pano_vh == viewheight)
+        return;
+    pano_first = pano_count = 0;
+    pano_vw = viewwidth;
+    pano_vh = viewheight;
+    pano_limit = (viewwidth * 3) >> 1;
+    if (pano_limit > PANO_COLS) pano_limit = PANO_COLS;
+    for (x = 0; x < viewwidth; x++)
+    {
+        double t = 0.66 * (double)(2 * x - viewwidth) / (double)viewwidth;
+        double ang = atan(t) * (65536.0 / 6.2831853071795865);
+        long turn_v = (long)((ang >= 0.0) ? (ang + 0.5) : (ang - 0.5));
+        pano_turn[x] = (word)(turn_v & 0xFFFFL);
+        pano_cos[x] = (long)((65536.0 / sqrt(1.0 + t * t)) + 0.5);
+    }
+}
+
+static int PanoSlot(int k)
+{
+    k += pano_first;
+    return (k >= pano_limit) ? (k - pano_limit) : k;
+}
+
+static int PanoBeyond(word a, word b)
+{
+    return (int)(short)(word)(a - b);
+}
+
+static word PanoAngleOf(int x)
+{
+    word base = (word)(((long)(ANGLES - 1 - viewangle) * 65536L) / ANGLES);
+    return (word)(base + pano_turn[x]);
+}
+
+static void PanoMissing(int *left, int *right)
+{
+    int l = 0, r = viewwidth;
+    if (pano_count > 0)
+    {
+        word lo = pano_angle[PanoSlot(0)];
+        word hi = pano_angle[PanoSlot(pano_count - 1)];
+        while (l < viewwidth && PanoBeyond(PanoAngleOf(l), lo) < 0) l++;
+        while (r > 0 && PanoBeyond(PanoAngleOf(r - 1), hi) > 0) r--;
+    }
+    if (!pano_count || l >= r) { pano_first = pano_count = 0; l = r = 0; }
+    *left = l;
+    *right = r;
+}
+
+static void PanoCaptureRange(int x0, int x1, boolean to_left)
+{
+    while (x0 < x1)
+    {
+        int n = x1 - x0;
+        int extra, at, i, p, cur_x0 = x0;
+        if (pano_limit <= 0) return;
+        extra = pano_count + n - pano_limit;
+        if (extra > 0)
+        {
+            pano_count -= extra;
+            if (!to_left) pano_first = PanoSlot(extra);
+        }
+        if (to_left)
+        {
+            if (pano_first == 0) pano_first = pano_limit;
+            if (n > pano_first) n = pano_first;
+            pano_first -= n;
+            at = pano_first;
+            cur_x0 = x1 - n;
+            x1 -= n;
+        }
+        else
+        {
+            at = PanoSlot(pano_count);
+            if (n > pano_limit - at) n = pano_limit - at;
+            x0 += n;
+        }
+        pano_count += n;
+        for (i = 0; i < n; i++)
+        {
+            int sx = cur_x0 + i;
+            pano_angle[at + i] = PanoAngleOf(sx);
+            pano_drawn_x[at + i] = (short)sx;
+            pano_wh[at + i] = (short)wallheight[sx];
+        }
+        for (p = 0; p < 4; p++)
+        {
+            VGAREADMAP((byte)p);
+            for (i = 0; i < n; i++)
+            {
+                int sx = cur_x0 + i;
+                byte *src, *dst;
+                int y;
+                if ((sx & 3) != p) continue;
+                src = vbuf + (sx >> 2);
+                dst = pano_pix + (long)(at + i) * PANO_H;
+                for (y = 0; y < viewheight; y++, src += 80)
+                    dst[y] = *src;
+            }
+        }
+    }
+}
+
+static void PanoShowRange(int x_lo, int x_hi)
+{
+    int k = 0, x;
+    int at = PanoSlot(0);
+    int after = (pano_count > 1) ? PanoSlot(1) : at;
+    int half_h = viewheight >> 1;
+
+    for (x = x_lo; x < x_hi; x++)
+    {
+        word a = PanoAngleOf(x);
+        const byte *from;
+        byte *to;
+        long here = pano_cos[x], there, gap;
+        int y;
+
+        while (k + 1 < pano_count && PanoBeyond(a, pano_angle[at]) > PanoBeyond(pano_angle[after], a))
+        {
+            k++;
+            at = after;
+            after = (at + 1 == pano_limit) ? 0 : (at + 1);
+        }
+        wallheight[x] = pano_wh[at];
+        from = pano_pix + (long)at * PANO_H;
+        to = vbuf + (x >> 2);
+        VGAMAPMASK((byte)(1 << (x & 3)));
+        there = pano_cos[pano_drawn_x[at]];
+        gap = there - here;
+        if (gap < 0) gap = -gap;
+        if (gap < there / viewheight)
+        {
+            for (y = 0; y < viewheight; y++, to += 80)
+                *to = from[y];
+        }
+        else
+        {
+            int len = (int)(there / gap);
+            int grow = (there > here) ? 1 : -1;
+            int d, next, src_y;
+            to[half_h * 80] = from[half_h];
+            d = 0; next = (len >> 1) + 1; src_y = half_h;
+            for (y = half_h; y < viewheight; y++, d++)
+            {
+                if (d >= next) { next += len; src_y -= grow; }
+                if (src_y < 0) src_y = 0; else if (src_y >= viewheight) src_y = viewheight - 1;
+                vbuf[y * 80 + (x >> 2)] = from[src_y];
+                src_y++;
+            }
+            d = 0; next = (len >> 1) + 1; src_y = half_h - 1;
+            for (y = half_h - 1; y >= 0; y--, d++)
+            {
+                if (d >= next) { next += len; src_y -= grow; }
+                if (src_y < 0) src_y = 0; else if (src_y >= viewheight) src_y = viewheight - 1;
+                vbuf[y * 80 + (x >> 2)] = from[src_y];
+                src_y--;
+            }
+        }
+    }
+}
+
+static boolean PanoAnyDoorMoving(void)
+{
+    int i;
+    for (i = 0; i < MAXDOORS; i++)
+    {
+        if (doorobjlist[i].ticcount && doorobjlist[i].action != dr_open && doorobjlist[i].action != dr_closed)
+            return true;
+    }
+    return false;
+}
+
+static void WallRefreshRange (int x_lo, int x_hi)
+{
+        boolean moved, turned;
         viewangle = player->angle;
         midangle = viewangle*(FINEANGLES/ANGLES);
         viewsin = sintable[viewangle];
         viewcos = costable[viewangle];
         viewx = player->x - FixedMul(focallength,viewcos);
         viewy = player->y + FixedMul(focallength,viewsin);
+
+        moved = (player->x != prev_half_vx || player->y != prev_half_vy);
+        turned = (viewangle != prev_half_va);
+        prev_half_vx = player->x;
+        prev_half_vy = player->y;
+        prev_half_va = viewangle;
+        if (moved || turned)
+                half_idle_tics = 0;
+        else if (half_idle_tics < 100)
+                half_idle_tics += tics;
+        half_active_now = (opt_half_cols == 1) ||
+                          (opt_half_cols == 2 && (turned || half_idle_tics < 7)) ||
+                          (opt_half_cols == 3 && (moved || turned || half_idle_tics < 7));
 
         focaltx = (short)(viewx>>TILESHIFT);
         focalty = (short)(viewy>>TILESHIFT);
@@ -7761,15 +8288,24 @@ void WallRefresh (void)
         ypartialdown = viewy&(TILEGLOBAL-1);
         ypartialup = TILEGLOBAL-ypartialdown;
 
-        lastside = -1;                  // the first pixel is on a new wall
+        lastside = -1;
+        p2_clip_x0 = x_lo;
+        p2_clip_x1 = x_hi;
         {
                 PROF_SCOPE(PROF_WALLREFRESH);
                 EnsurePass2VaultCatalog ();
                 UpdateVisAreas ();
-                AsmRefresh ();
+                AsmRefreshRange (x_lo, x_hi);
         }
         DrawTexturedFloor ();
         RenderPass2VaultQuads ();
+        p2_clip_x0 = 0;
+        p2_clip_x1 = viewwidth - 1;
+}
+
+void WallRefresh (void)
+{
+        WallRefreshRange(0, viewwidth - 1);
 }
 
 //==========================================================================
@@ -7800,7 +8336,80 @@ void    ThreeDRefresh (void)
         if (!opt_floors)
                 VGAClearScreen ();
 
-        WallRefresh ();
+        {
+        boolean pano_used = false;
+        short cz_now;
+        PanoReset();
+        viewangle = player->angle;
+        cz_now = tileheight[player->tilex][player->tiley].floorz + 32;
+        if (opt_pano && !fizzlein && !pwallstate && !PanoAnyDoorMoving() &&
+            player->x == pano_px && player->y == pano_py && cz_now == pano_vz)
+        {
+                if (viewangle != pano_va)
+                {
+                        pano_idle_tics = 0;
+                        if (pano_count == 0)
+                        {
+                                WallRefresh();
+                                PanoCaptureRange(0, viewwidth, false);
+                                pano_dirty_exact = true;
+                        }
+                        else
+                        {
+                                int left = 0, right = 0;
+                                PanoMissing(&left, &right);
+                                if (left == 0 && right == 0)
+                                {
+                                        WallRefresh();
+                                        PanoCaptureRange(0, viewwidth, false);
+                                }
+                                else
+                                {
+                                        PanoShowRange(left, right);
+                                        if (left > 0)
+                                        {
+                                                WallRefreshRange(0, left - 1);
+                                                PanoCaptureRange(0, left, true);
+                                        }
+                                        if (right < viewwidth)
+                                        {
+                                                WallRefreshRange(right, viewwidth - 1);
+                                                PanoCaptureRange(right, viewwidth, false);
+                                        }
+                                }
+                                pano_dirty_exact = true;
+                        }
+                        pano_va = viewangle;
+                        pano_used = true;
+                }
+                else if (pano_dirty_exact && pano_idle_tics < 7)
+                {
+                        pano_idle_tics += tics;
+                        if (pano_idle_tics < 7 && pano_count > 0)
+                        {
+                                PanoShowRange(0, viewwidth);
+                                pano_used = true;
+                        }
+                        else
+                        {
+                                pano_dirty_exact = false;
+                                pano_count = 0;
+                        }
+                }
+        }
+        else
+        {
+                pano_count = 0;
+                pano_dirty_exact = false;
+                pano_idle_tics = 0;
+                pano_px = player->x;
+                pano_py = player->y;
+                pano_vz = cz_now;
+                pano_va = viewangle;
+        }
+        if (!pano_used)
+                WallRefresh ();
+        }
 
 //
 // draw all the scaled images

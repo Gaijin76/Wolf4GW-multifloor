@@ -1043,6 +1043,8 @@ extern  boolean         opt_room_light;
 extern  boolean         opt_floors;
 extern  boolean         opt_high_ceil;
 extern  int             opt_vault;
+extern  int             opt_half_cols;
+extern  boolean         opt_pano;
 void    InitTileHeights (void);
 byte    PlainWallTile (byte wt);
 

@@ -56,7 +56,7 @@ CP_iteminfo
         SndItems={SM_X,SM_Y1,12,0,52},
         LSItems={LSM_X,LSM_Y,10,0,24},
         CtlItems={CTL_X,CTL_Y,6,-1,56},
-        GfxItems={CTL_X,CTL_Y-14,9,0,56},
+        GfxItems={CTL_X,CTL_Y-28,11,0,56},
         CusItems={8,CST_Y+13*2,9,-1,0},
         NewEitems={NE_X,NE_Y,11,0,88},
         NewItems={NM_X,NM_Y,4,2,24};
@@ -2073,22 +2073,33 @@ CP_itemtype GfxMenu[] =
         {1, "Floors",       0},
         {1, "2nd Floor",    0},
         {1, "Volta",        0},
-        {1, "Slate",        0}
+        {1, "Slate",        0},
+        {1, "Half:Move",    0},
+        {1, "Pano Reuse",   0}
 };
 
 void DrawGfxMenu(void)
 {
         int x, y;
-        int gy = CTL_Y - 14;
+        int gy = CTL_Y - 28;
 
         ClearMScreen();
         DrawStripes(10);
         VWB_DrawPic(112, 184, C_MOUSELBACKPIC);
-        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 9 * 13 + 12, BKGDCOLOR);
+        DrawWindow(CTL_X - 8, gy - 5, CTL_W, 11 * 13 + 12, BKGDCOLOR);
 
         WindowX = 0;
         WindowW = 320;
         SETFONTCOLOR(TEXTCOLOR, BKGDCOLOR);
+
+        if (opt_half_cols == 0)
+                strcpy(GfxMenu[9].string, "Half:Off");
+        else if (opt_half_cols == 1)
+                strcpy(GfxMenu[9].string, "Half:On");
+        else if (opt_half_cols == 2)
+                strcpy(GfxMenu[9].string, "Half:Turn");
+        else
+                strcpy(GfxMenu[9].string, "Half:Move");
 
         DrawMenu(&GfxItems, &GfxMenu[0]);
 
@@ -2116,6 +2127,12 @@ void DrawGfxMenu(void)
 
         y = gy + 3 + 104;
         VWB_DrawPic(x, y, (opt_vault == 2) ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 117;
+        VWB_DrawPic(x, y, opt_half_cols ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
+
+        y = gy + 3 + 130;
+        VWB_DrawPic(x, y, opt_pano ? C_SELECTEDPIC : C_NOTSELECTEDPIC);
 
         DrawMenuGun(&GfxItems);
         VW_UpdateScreen();
@@ -2176,6 +2193,16 @@ int CP_Graphics(int)
                                 break;
                         case 8:
                                 opt_vault = (opt_vault == 2) ? 0 : 2;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 9:
+                                opt_half_cols = (opt_half_cols + 1) & 3;
+                                DrawGfxMenu();
+                                ShootSnd();
+                                break;
+                        case 10:
+                                opt_pano = (boolean)!opt_pano;
                                 DrawGfxMenu();
                                 ShootSnd();
                                 break;

@@ -7861,7 +7861,6 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                     col_topdoor_y[c2] = 0;
                     col_botdoor_wh[c2] = 0;
                     col_botdoor_y[c2] = viewheight;
-                    col_uncov_top = 0;
                     FinalizeColSpan(c2);
                     u_fp += du_fp * 2;
                     wh_fp += dwh_fp * 2;
@@ -7921,7 +7920,6 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                 col_topdoor_y[c2] = 0;
                 col_botdoor_wh[c2] = 0;
                 col_botdoor_y[c2] = viewheight;
-                col_uncov_top = 0;
                 FinalizeColSpan(c2);
                 w += dw * 2.0;
                 uw += duw * 2.0;

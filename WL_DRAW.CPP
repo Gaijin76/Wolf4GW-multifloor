@@ -8363,7 +8363,6 @@ void    ThreeDRefresh (void)
                                 }
                                 else
                                 {
-                                        PanoShowRange(left, right);
                                         if (left > 0)
                                         {
                                                 WallRefreshRange(0, left - 1);
@@ -8374,6 +8373,7 @@ void    ThreeDRefresh (void)
                                                 WallRefreshRange(right, viewwidth - 1);
                                                 PanoCaptureRange(right, viewwidth, false);
                                         }
+                                        PanoShowRange(left, right);
                                 }
                                 pano_dirty_exact = true;
                         }

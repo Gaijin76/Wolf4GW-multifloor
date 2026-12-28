@@ -1,6 +1,8 @@
-# Wolf4GW Architectural 2.5D Fork (`v1.0`)
+# Wolf4GW Architectural 2.5D Fork (`v1.0.7`)
 
-An enhanced 32-bit DOS (`DOS/4GW`) fork of **Wolf4GW** built with **Open Watcom V2** (see [`VERSION.md`](VERSION.md) and [`CHANGELOG.md`](CHANGELOG.md) for version history). This fork keeps full compatibility with vanilla Wolfenstein 3D `.WL6` levels while transforming standard orthogonal maps at runtime into richer 2.5D architectural spaces featuring multi-height rooms, curved wall fillets, cylindrical pillars, barrel and toroidal vaults, atmospheric distance fog, textured floors/ceilings, new door kinematics, adaptive sparse DDA + Pass 2 3D vault batching, and 486/Pentium Assembly fast paths.
+An enhanced 32-bit DOS (`DOS/4GW`) fork of **Wolf4GW** built with **Open Watcom V2** (see [`VERSION.md`](VERSION.md) and [`CHANGELOG.md`](CHANGELOG.md) for version history). This fork keeps full compatibility with vanilla Wolfenstein 3D `.WL6` levels while transforming standard orthogonal maps at runtime into richer 2.5D architectural spaces featuring multi-height rooms, curved wall fillets, cylindrical pillars, barrel and toroidal vaults, atmospheric distance fog, textured floors/ceilings, new door kinematics, adaptive sparse DDA + Pass 2 3D vault batching, dynamic column doubling, panorama column reuse, and 486/Pentium Assembly fast paths.
+
+> Looking for the full multi-floor dungeon-crawler sister engine with procedural dungeon generator and web map editor? See the **[Wolfmoon3D project page](WOLFMOON3D.md)**.
 
 ---
 
@@ -56,6 +58,8 @@ Replaces `Change View` in the main options menu with a dedicated **Graphics** su
 - **Continuous 1-Tile Corridor Vault Batching (`WL_DRAW.CPP`)**: Contiguous homogeneous straight 1-tile corridor cells (up to 4 tiles per run) are batched into a single continuous vault span via `DrawOpenTileArchVault` and `FlushCorrVaultRun` (covering both `TH_ARCH_CUTOUT` corridors in `DrawArchVault` and tall vaulted corridors in `DrawRoomVault`), with distance/delta-adaptive stepping to reduce per-column overhead and eliminate tile-boundary seams.
 - **32-bit x86 / 486 / Pentium Assembly Fast Paths (`WL_DRAW_A.ASM` -> `WOLF3DA.EXE`)**: Hand-tuned flat-model assembly loops (`_AsmDrawWallFast` with pre-inverted fixed-point stepping and Pentium U/V-pipe instruction pairing, `_AsmDrawVaultSpan`, `_AsmDrawPlaneRow`, `_AsmDrawPlaneRowMip16`, `_AsmDrawPlaneRowMip8`) alongside 486 integer vault/span optimizations in `WL_DRAW.CPP`.
 - **Release Compiler Optimizations (`Makefile`, `Makefile.asm`)**: Full `-ot -oi -ol -or -s -5r` speed optimizations across gameplay and engine modules, `-oe -fp5` added for `WL_DRAW.CPP`, and safe `-od` retained specifically on `ID_IN.CPP` and `ID_SD.CPP` interrupt/hardware modules.
+- **Dynamic Column Doubling & Panorama Column Reuse (`WL_DRAW.CPP`, `WL_MENU.CPP`)**: Adds optional horizontal column doubling while moving/turning (`HALF`/`NOHALF`), rotating-buffer panorama reuse (`PANO`/`NOPANO`, off by default) with symmetric half-pixel vertical centering, door occlusion capture/restore (`col_topdoor_*`/`col_botdoor_*`), clean `!opt_floors` flat/shaded floor & ceiling preservation (`col_solid_y0`/`col_solid_y1`), and dual FPU/integer special-cell math (`NOFPU`/`SX`).
+- **Pushwall Vault & Multi-Height Preservation (`WL_ACT1.CPP`, `WL_DRAW.CPP`, `WL_DEF.H`)**: Keeps the room's upper wall (`64..128`) and ceiling vault intact when a secret pushwall slides out of a double-height room wall, and invalidates vault caches (`InvalidateVaultCaches`) on pushwall activation, tile crossing, and stop.
 - **Sprite Z-Buffer & Save-Overwrite Fixes (`WL_DRAW.CPP`, `ID_IN.CPP`, `ID_IN.H`)**: Resets `wallheight[pixx] = 0` at the start of every rendered column to prevent stale-frame sprite occlusion glitches; marks interrupt-driven keyboard globals (`Keyboard`, `LastScan`, `LastASCII`) as `volatile` with an explicit volatile clear loop.
 
 ---
@@ -118,6 +122,9 @@ Place `WOLF3D.EXE` (or `WOLF3DA.EXE`), `DOS4GW.EXE`, and your `.WL6` files in th
 | `debugmode` | Enables debug keys (`Tab` + key) and bypasses low-memory check |
 | `nowait` | Skips intro delay / wait prompts |
 | `tedlevel <N>` | Launches directly into level index `<N>` (`baby`, `easy`, `normal`, `hard` set skill) |
+| `nofpu` / `sx` | Forces integer special-cell math for 386/486SX CPUs without an FPU |
+| `half` / `nohalf` | Forces or disables dynamic column doubling |
+| `pano` / `nopano` | Enables or disables panorama column reuse |
 | `nomouse` | Disables mouse input |
 | `nojoys` | Disables joystick input |
 | `noal`, `nosb`, `nopro`, `noss` | Disables AdLib / Sound Blaster / SB Pro / Sound Source detection |

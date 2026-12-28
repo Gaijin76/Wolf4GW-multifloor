@@ -811,6 +811,12 @@ void PushWall (int checkx, int checky, int dir)
         pwalltile = tilemap[pwallx][pwally];
         tilemap[pwallx][pwally] = 64;
 		  tilemap[pwallx+dx][pwally+dy] = 64;
+        if (tileheight[pwallx][pwally].ceilz > TILE_UNIT_HEIGHT)
+        {
+                tileheight[pwallx][pwally].ceilz = TILE_UNIT_HEIGHT;
+                tileheight[pwallx][pwally].flags = 0;
+        }
+        InvalidateVaultCaches ();
         *(mapsegs[1]+(pwally<<mapshift)+pwallx) = 0;   // remove P tile info
         *(mapsegs[0]+(pwally<<mapshift)+pwallx) = *(mapsegs[0]+(player->tiley<<mapshift)+player->tilex); // set correct floorcode (BrotherTank's fix)
 
@@ -880,6 +886,7 @@ void MovePWalls (void)
                 //
                         pwallstate = 0;
 								tilemap[pwallx+dx][pwally+dy] = oldtile;
+                        InvalidateVaultCaches ();
                         return;
                 }
                 else
@@ -898,10 +905,12 @@ void MovePWalls (void)
                         {
                            pwallstate = 0;
 									tilemap[pwallx][pwally] = oldtile;
+                           InvalidateVaultCaches ();
                            return;
                         }
                         actorat[pwallx+dx][pwally+dy] = (objtype *) (tilemap[pwallx+dx][pwally+dy] = oldtile);
 								tilemap[pwallx+dx][pwally+dy] = 64;
+                        InvalidateVaultCaches ();
                 }
         }
 

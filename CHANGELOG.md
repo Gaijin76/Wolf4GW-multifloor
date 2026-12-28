@@ -1,6 +1,16 @@
 # Changelog
 
-All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.6`**, compared against upstream `origin/main` and previous `v1.0.5`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history.
+All notable changes introduced in this **Wolf4GW Architectural 2.5D Fork** (current release **`v1.0.7`**, compared against upstream `origin/main` and previous `v1.0.6`). See [`VERSION.md`](VERSION.md) for the complete version-by-version history and [`WOLFMOON3D.md`](WOLFMOON3D.md) for the companion **Wolfmoon3D** project page.
+
+## [v1.0.7] — 2026-12-28
+### Added / Optimized
+- **Dynamic Column Doubling & Panorama Column Reuse (`WL_DRAW.CPP`, `WL_MENU.CPP`, `ID_US_1.CPP`)**: Integrated `opt_half_cols` (`HALF`/`NOHALF`, default `3` active when moving/turning) and `opt_pano` (`PANO`/`NOPANO`, default `false`) from the `ray64-opt` experiment, with plane-batched Mode X panorama scaling, `pixelangle[]`-calibrated `pano_cos`/`pano_turn`, nodal camera under `Pano`, symmetric half-pixel vertical centering (`src_fp0 = half_h ± (step_fp >> 1)`), `pano_wh` `[0, 0x7FFFL]` clamping, and `col_topdoor_*`/`col_botdoor_*` occlusion capture/restore.
+- **Wolfmoon3D Project Page (`WOLFMOON3D.md`)**: Added dedicated project documentation page covering the companion multi-floor dungeon-crawler fork, procedural dungeon generator, and web map/asset editor.
+
+### Fixed
+- **Dirty Floors/Ceilings Under `Pano` Without Textured Floors (`WL_DRAW.CPP`)**: Added `col_solid_y0`/`col_solid_y1` (merged with `col_p2_ceil_min`) so `PanoShowRange` writes only the actual wall/door/vault vertical span when `opt_floors` is disabled, preserving crisp `VGAClearScreen()` floors/ceilings and avoiding stretched wall pixels or warped `opt_planes` bands.
+- **Pushwall Ceiling & Vault Preservation (`WL_ACT1.CPP`, `WL_DRAW.CPP`, `WL_DEF.H`)**: Lowered the departing pushwall cell to `TILE_UNIT_HEIGHT` (`64`, `flags = 0`) in high-ceiling rooms so only the lower block slides away while the upper wall and room vault stay intact; added `InvalidateVaultCaches()` on `PushWall` and `MovePWalls` state changes; guarded `tilemap[...] != 64` in `BuildVaultTileCache`; and ran `DrawOpenTileArchVault` + `CheckHeightTransitionVert`/`Horiz` for `tilehit == 64`.
+- **`HALF` Span Integrity (`WL_DRAW.CPP`)**: Fixed `HALF` span copying under walls and preserved `col_uncov_top` before `FinalizeColSpan(c2)` in `RasterizeMergedWallSpan`.
 
 ## [v1.0.6] — 2026-12-26
 ### Changed / Added

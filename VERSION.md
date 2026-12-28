@@ -1,14 +1,28 @@
 # Wolf4GW Architectural 2.5D Fork — Version History
 
-**Current Release:** **`v1.0.6`** (`2026-12-26`)  
-**Previous Release:** `v1.0.5` (`2026-12-26`)  
-**Branch:** `mod-dev` / `main`
+**Current Release:** **`v1.0.7`** (`2026-12-28`)  
+**Previous Release:** `v1.0.6` (`2026-12-26`)  
+**Branch:** `ray64-opt` / `mod-dev` / `main`
 
 ---
 
 ## Versioning & Release History
 
-### `v1.0.6` — 2026-12-26 (Current Release)
+### `v1.0.7` — 2026-12-28 (Current Release)
+- **Column Doubling & Panorama Column Reuse (`WL_DRAW.CPP`, `WL_MENU.CPP`, `ID_US_1.CPP`):**
+  - Added dynamic column doubling while moving/turning (`opt_half_cols = 3` default, `HALF`/`NOHALF` CLI switches) and rotating-buffer panorama reuse (`opt_pano = false` default, `PANO`/`NOPANO` CLI switches) with plane-batched Mode X output and exact `pixelangle[]`-based vertical scaling.
+  - Added symmetric half-pixel vertical centering (`src_fp0 = half_h ± (step_fp >> 1)`), `pano_wh` `[0, 0x7FFFL]` clamping, and `col_topdoor_*`/`col_botdoor_*` occlusion capture/restore during `Pano`.
+  - Tracked exact wall spans (`col_solid_y0`/`col_solid_y1`, combined with `col_p2_ceil_min`) so `Pano` leaves `VGAClearScreen()` floors/ceilings crisp and untouched when `opt_floors` is disabled.
+  - Fixed `Half` span copy under walls and preserved `col_uncov_top` before `FinalizeColSpan(c2)` in `RasterizeMergedWallSpan`.
+- **Pushwall Upper-Wall & Vault Preservation (`WL_ACT1.CPP`, `WL_DRAW.CPP`, `WL_DEF.H`):**
+  - Lowered `tileheight[pwallx][pwally].ceilz` to `TILE_UNIT_HEIGHT` (64) on `PushWall` activation inside high-ceiling rooms so only the lower block slides away while the upper wall (`64..128`) and ceiling vault remain intact.
+  - Added `InvalidateVaultCaches()` calls on `PushWall` and `MovePWalls` transitions, guarded `tilemap[...] != 64` in `BuildVaultTileCache`, and called `DrawOpenTileArchVault` + `CheckHeightTransitionVert`/`Horiz` on `tilehit == 64` DDA crossings.
+- **Wolfmoon3D Project Page (`WOLFMOON3D.md`):**
+  - Added project overview page for the sister multi-floor dungeon-crawler fork (`Wolfmoon3D`).
+
+---
+
+### `v1.0.6` — 2026-12-26 (`ad24e81`)
 - **Dual FPU / Integer Special-Cell Paths & `NOFPU`/`SX` Switch (`WL_DRAW.CPP`, `ID_US_1.CPP`, `ID_US.H`):**
   - Restored hardware FPU (`double`) as the default path for `ComputeRadialFilletAt`, `ApplyQuarterCol`, `Bevel90RayTest`, and `PillarRayTest` (~7.7× faster per call than 64-bit software `isqrt64` + `__I8D` on Pentium/486DX/DOSBox), while keeping the `__int64`/`isqrt64` integer path selectable via command-line `NOFPU` or `SX` for 386/486SX systems without an FPU, and keeping `atan_oct_lut` + `isqrt32` active in both modes.
 

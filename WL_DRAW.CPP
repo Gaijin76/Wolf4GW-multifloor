@@ -489,7 +489,7 @@ boolean opt_floors = true;
 boolean opt_high_ceil = true;
 int opt_vault = 1;
 int opt_half_cols = 3;
-boolean opt_pano = true;
+boolean opt_pano = false;
 static boolean half_active_now = false;
 static long prev_half_vx = -1, prev_half_vy = -1;
 static int prev_half_va = -1;
@@ -7851,8 +7851,15 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                 if (do_pair)
                 {
                     int c2 = col + 1;
+                    int k_c;
                     wallheight[c2] = wh_c;
-                    col_ceil_cnt[c2] = 0;
+                    col_ceil_cnt[c2] = col_ceil_cnt[col];
+                    for (k_c = 0; k_c < (int)col_ceil_cnt[col]; k_c++)
+                    {
+                        col_ceil_y0[c2][k_c] = col_ceil_y0[col][k_c];
+                        col_ceil_y1[c2][k_c] = col_ceil_y1[col][k_c];
+                        col_ceil_ci[c2][k_c] = col_ceil_ci[col][k_c];
+                    }
                     col_vocc_cnt[c2] = 0;
                     col_floor_y0[c2] = col_floor_y0[col];
                     col_floor_cap[c2] = col_floor_cap[col];
@@ -7861,7 +7868,6 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                     col_topdoor_y[c2] = 0;
                     col_botdoor_wh[c2] = 0;
                     col_botdoor_y[c2] = viewheight;
-                    FinalizeColSpan(c2);
                     u_fp += du_fp * 2;
                     wh_fp += dwh_fp * 2;
                     col += 2;
@@ -7910,8 +7916,15 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
             if (do_pair)
             {
                 int c2 = col + 1;
+                int k_c;
                 wallheight[c2] = wh_c;
-                col_ceil_cnt[c2] = 0;
+                col_ceil_cnt[c2] = col_ceil_cnt[col];
+                for (k_c = 0; k_c < (int)col_ceil_cnt[col]; k_c++)
+                {
+                    col_ceil_y0[c2][k_c] = col_ceil_y0[col][k_c];
+                    col_ceil_y1[c2][k_c] = col_ceil_y1[col][k_c];
+                    col_ceil_ci[c2][k_c] = col_ceil_ci[col][k_c];
+                }
                 col_vocc_cnt[c2] = 0;
                 col_floor_y0[c2] = col_floor_y0[col];
                 col_floor_cap[c2] = col_floor_cap[col];
@@ -7920,7 +7933,6 @@ static void RasterizeMergedWallSpan(int x_L, int x_R, const sr_probe_t *pL, cons
                 col_topdoor_y[c2] = 0;
                 col_botdoor_wh[c2] = 0;
                 col_botdoor_y[c2] = viewheight;
-                FinalizeColSpan(c2);
                 w += dw * 2.0;
                 uw += duw * 2.0;
                 col += 2;
